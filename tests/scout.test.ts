@@ -47,7 +47,7 @@ function biz(over: Partial<ScoutBusiness> = {}): ScoutBusiness {
 
 function prospect(id: string, over: Partial<Prospect> = {}): Prospect {
   const b = scoreBusiness(biz({ name: `Sample ${id} (fictional)` }));
-  return { ...b, id, status: "new", assignedTo: null, nextOkOn: null, runId: null, createdAt: `${D}T12:00:00Z`, ...over };
+  return { ...b, id, status: "new", assignedTo: null, nextOkOn: null, runId: null, createdAt: `${D}T12:00:00Z`, county: null, offers: [], monthlyOverrideUsd: null, nextFollowUp: null, wonConfirmed: false, ...over };
 }
 
 describe("scoring", () => {
@@ -171,7 +171,8 @@ describe("lists", () => {
   it("funnel counts prospects at each step", () => {
     const list = [prospect("a", { assignedTo: "u" }), prospect("b", { status: "interested", assignedTo: "u" }), prospect("c", { status: "audit" }), prospect("d", { status: "do_not_contact" })];
     const f = scoutFunnel(list, [{ prospectId: "b", kind: "walk_in", outcome: "interested", at: `${D}T15:00:00Z`, by: "u" }]);
-    expect(f).toMatchObject({ scouted: 4, assigned: 2, visited: 3, talkedToOwner: 1, interested: 2, audit: 1, won: 0, doNotContact: 1 });
+    // "c" sits at Wants audit (moved on the board), so it counts as having talked to the owner too.
+    expect(f).toMatchObject({ scouted: 4, assigned: 2, visited: 3, talkedToOwner: 2, interested: 2, audit: 1, won: 0, doNotContact: 1 });
   });
 });
 

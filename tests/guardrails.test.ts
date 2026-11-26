@@ -1215,3 +1215,51 @@ describe("DataForSEO read-only lookups (approved 2026-11-25, docs/AUDIT_RUN_PLAN
     expect(words).not.toMatch(/\btools\s*:|tool_choice|fetch\(|dfsLookup|sources\/dataforseo/);
   });
 });
+
+describe("Sales pipeline board (0038): Scout prospects only, GoHighLevel untouched, database rules mirrored", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  const actions = read("src/app/actions.ts");
+  const fn = (name: string) => {
+    const start = actions.indexOf(`export async function ${name}`);
+    const next = actions.indexOf("\nexport async function ", start + 10);
+    return actions.slice(start, next === -1 ? undefined : next);
+  };
+  const files = ["src/lib/pipeline.ts", "src/lib/offers.ts", ...readdirSync(join(ROOT, "src/components/pipeline")).map((f) => `src/components/pipeline/${f}`), "src/app/(app)/sales/pipeline/page.tsx"];
+
+  it("the board never talks to GoHighLevel, the network or the AI, and renders no raw HTML", () => {
+    for (const f of files) {
+      expect(read(f), f).not.toMatch(/@\/lib\/ghl|\bfetch\s*\(|@\/lib\/ai|askAi|createDatabaseClient|dangerouslySetInnerHTML|ghl_opportunities/);
+    }
+  });
+
+  it("every pipeline action starts with notWhilePreviewing, runs as the signed-in person and writes only scout_prospects", () => {
+    for (const name of ["moveProspect", "saveDeal", "confirmWin"]) {
+      const body = fn(name);
+      expect(body.length, name).toBeGreaterThan(100);
+      expect(body.split("\n")[1], name).toMatch(/await notWhilePreviewing\(\);/);
+      expect(body, name).toMatch(/getCurrentMember\(\)/);
+      const tables = [...body.matchAll(/from\("([a-z_]+)"\)/g)].map((m) => m[1]);
+      expect(new Set(tables), name).toEqual(new Set(["scout_prospects"]));
+    }
+    expect(fn("confirmWin")).toMatch(/me\.role !== "owner"/);
+    expect(fn("moveProspect")).toMatch(/moveProblem\(/);
+    // Only the owner may set the monthly value.
+    expect(fn("saveDeal")).toMatch(/if \(me\.role === "owner"\) \{[\s\S]*patch\.monthly_usd/);
+  });
+
+  it("the stage order in the app matches the database (private.scout_stage_rank)", () => {
+    const sql = read("supabase/migrations/0038_sales_pipeline.sql");
+    const fromSql = Object.fromEntries([...sql.matchAll(/when '([a-z]+)' then (\d)/g)].map((m) => [m[1], Number(m[2])]));
+    const ts = read("src/lib/pipeline.ts").match(/STAGE_RANK: Record<string, number> = \{([^}]+)\}/)![1]!;
+    const fromTs = Object.fromEntries([...ts.matchAll(/([a-z]+): (\d)/g)].map((m) => [m[1], Number(m[2])]));
+    expect(Object.keys(fromSql).length).toBe(7);
+    expect(fromTs).toEqual(fromSql);
+  });
+
+  it("demo cards appear only in demo mode, and are fictional", () => {
+    const ds = read("src/lib/data-source.ts");
+    const getPipeline = ds.slice(ds.indexOf("export const getPipeline = cache("));
+    expect(getPipeline).toMatch(/if \(showsSamples\(\)\) \{\s*return \{\s*source: "sample"/);
+    for (const name of [...read("src/fixtures/pipeline-sample.ts").matchAll(/"(Sample [^"]+)"/g)].map((m) => m[1]!)) expect(name).toMatch(/\(sample\)$/);
+  });
+});

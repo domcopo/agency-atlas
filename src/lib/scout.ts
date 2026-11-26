@@ -86,14 +86,17 @@ export type VisitOutcome = (typeof VISIT_OUTCOMES)[number]["outcome"];
 export const VISIT_KINDS = ["walk_in", "call"] as const;
 export type VisitKind = (typeof VISIT_KINDS)[number];
 
-export const PROSPECT_STATUSES = ["new", "visited", "interested", "audit", "not_interested", "skipped", "do_not_contact", "in_ghl", "won", "lost"] as const;
+// talked + proposal arrive with 0038 (the pipeline board).
+export const PROSPECT_STATUSES = ["new", "visited", "talked", "interested", "audit", "proposal", "not_interested", "skipped", "do_not_contact", "in_ghl", "won", "lost"] as const;
 export type ProspectStatus = (typeof PROSPECT_STATUSES)[number];
 
 export const STATUS_LABEL: Record<ProspectStatus, string> = {
   new: "Not visited yet",
   visited: "Visited",
+  talked: "Talked to the owner",
   interested: "Interested",
   audit: "Wants an audit",
+  proposal: "Proposal sent",
   not_interested: "Not interested",
   skipped: "Skipped",
   do_not_contact: "Do not contact",
@@ -373,6 +376,13 @@ export interface Prospect {
   nextOkOn: string | null;
   runId: string | null;
   createdAt: string;
+  /** Pipeline (0038). Empty / null before it is run. */
+  county: string | null;
+  offers: string[];
+  /** The owner's monthly value override; null = the offers' prices. */
+  monthlyOverrideUsd: number | null;
+  nextFollowUp: string | null;
+  wonConfirmed: boolean;
 }
 
 export interface ScoutVisit {
@@ -392,7 +402,7 @@ export function asScoutFilter(v: string | undefined): ScoutFilter {
 /** Still worth working: not skipped, closed or do-not-contact. */
 export function isOpenProspect(p: Prospect, today: string): boolean {
   if (p.status === "not_interested") return p.nextOkOn !== null && p.nextOkOn <= today;
-  return p.status === "new" || p.status === "visited" || p.status === "interested" || p.status === "audit";
+  return p.status === "new" || p.status === "visited" || p.status === "talked" || p.status === "interested" || p.status === "audit" || p.status === "proposal";
 }
 
 export function filterProspects(list: Prospect[], filter: ScoutFilter, today: string): Prospect[] {
@@ -424,12 +434,14 @@ export function walkInsToday(list: Prospect[], me: string, limit: number = SCOUT
 export function scoutFunnel(list: Prospect[], visits: ScoutVisit[]) {
   const visited = new Set(visits.map((v) => v.prospectId));
   const ownerTalk = new Set(visits.filter((v) => v.outcome === "owner" || v.outcome === "interested" || v.outcome === "wants_audit").map((v) => v.prospectId));
+  // Cards moved on the pipeline board count too (0038).
+  for (const p of list) if (["talked", "interested", "audit", "proposal", "won"].includes(p.status)) ownerTalk.add(p.id);
   return {
     scouted: list.length,
     assigned: list.filter((p) => p.assignedTo !== null).length,
     visited: list.filter((p) => visited.has(p.id) || p.status !== "new").filter((p) => p.status !== "skipped").length,
     talkedToOwner: ownerTalk.size,
-    interested: list.filter((p) => p.status === "interested" || p.status === "audit" || p.status === "in_ghl" || p.status === "won").length,
+    interested: list.filter((p) => p.status === "interested" || p.status === "audit" || p.status === "proposal" || p.status === "in_ghl" || p.status === "won").length,
     audit: list.filter((p) => p.status === "audit").length,
     won: list.filter((p) => p.status === "won").length,
     doNotContact: list.filter((p) => p.status === "do_not_contact").length,

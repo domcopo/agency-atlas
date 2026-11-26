@@ -81,6 +81,8 @@ import { asTouchKind, checkTouchNote, nyDay, refreshAllowed, refreshDue, SALES_R
 import { canCare, isLead } from "@/lib/roles";
 import { asIntakeKey, asStatusReason, asTouchChannel, CHECK_IN_KIND, JOURNEY_STAGES, RESTART_PER_DAY, restartSchedule, STATUS_REASONS, touchByStep } from "@/lib/journey";
 import { asOutcome, asVisitKind, runEstimate, SCOUT_KINDS, SCOUT_RULES, scoreBusiness, scoutLeft } from "@/lib/scout";
+import { asMoveTarget, moveProblem } from "@/lib/pipeline";
+import { cleanOffers } from "@/lib/offers";
 import { parseScoutResults, SCOUT_RESULTS_MAX_BYTES } from "@/lib/scout-intake";
 import { autoSyncDue, CARE_RULES, parseCarePlan, parseMonthly, similarClients, uniqueSlug } from "@/lib/care";
 import { parseAuditConfig } from "@/lib/audit/config";
@@ -4016,6 +4018,88 @@ export async function saveScoutSettings(_prev: ScoutFormState, form: FormData): 
   if (error) return { error: MISSING_TABLE.has(error.code ?? "") ? SCOUT_SETUP : "Couldn't save the caps." };
   revalidatePath("/sales", "layout");
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Sales pipeline board (0038, docs/SALES_COMMAND_CENTER_PLAN.md piece 1). Only Scout
+// prospects move; GoHighLevel stays read-only. The database checks every move again (a rep
+// moves only their own card, Won needs an offer, only the owner confirms a win).
+// ---------------------------------------------------------------------------
+
+const PIPELINE_SETUP = "Moving cards needs one setup step first (0038 SQL).";
+export type PipelineFormState = { error?: string; ok?: boolean } | undefined;
+
+/** Move a card to a stage (drag and drop, or "Move to…"). */
+export async function moveProspect(_prev: PipelineFormState, form: FormData): Promise<PipelineFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || (!isLead(me.role) && me.role !== "sales")) return { error: "Only the owner, managers and salespeople use the pipeline." };
+  const id = text(form, "prospectId", 40);
+  const to = asMoveTarget(text(form, "to", 12));
+  if (!isUuid(id) || !to) return { error: "Unknown card or stage." };
+  const scout = await getScout();
+  if (!scout.ready) return { error: SCOUT_SETUP };
+  if (!scout.pipeline) return { error: PIPELINE_SETUP };
+  const p = scout.prospects.find((x) => x.id === id);
+  if (!p) return { error: "That card isn't one you can see." };
+  const problem = moveProblem({ role: me.role, me: me.userId, card: { status: p.status, assignedTo: p.assignedTo, offers: p.offers, wonConfirmed: p.wonConfirmed }, to });
+  if (problem) return { error: problem };
+  const db = await createDatabaseClient();
+  const { error } = await db.from("scout_prospects").update({ status: to }).eq("id", id);
+  if (error) {
+    console.warn(`Move refused: ${error.code}`);
+    return { error: MISSING_TABLE.has(error.code ?? "") || error.code === "23514" ? (error.message.includes("offer") ? "Pick at least one offer before marking it Won." : PIPELINE_SETUP) : "That move wasn't allowed." };
+  }
+  revalidatePath("/sales", "layout");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+/** The deal on a card: offers, next follow-up date; the owner may also set the monthly value; owner/managers the county. */
+export async function saveDeal(_prev: PipelineFormState, form: FormData): Promise<PipelineFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || (!isLead(me.role) && me.role !== "sales")) return { error: "Only the owner, managers and salespeople edit deals." };
+  const id = text(form, "prospectId", 40);
+  if (!isUuid(id)) return { error: "Unknown card." };
+  const offers = cleanOffers(form.getAll("offer").filter((v): v is string => typeof v === "string"));
+  const followRaw = text(form, "nextFollowUp", 10);
+  const nextFollowUp = followRaw ? anyDate(followRaw) : null;
+  if (followRaw && !nextFollowUp) return { error: "Pick a real follow-up date." };
+  const patch: Record<string, unknown> = { offers, next_follow_up: nextFollowUp };
+  if (me.role === "owner") {
+    const raw = text(form, "monthlyUsd", 12);
+    const n = raw === "" ? null : Number(raw);
+    if (n !== null && !(Number.isFinite(n) && n >= 0 && n <= 100000)) return { error: "Monthly value must be $0 to $100,000, or blank." };
+    patch.monthly_usd = n === null ? null : Math.round(n * 100) / 100;
+  }
+  if (isLead(me.role)) {
+    const county = text(form, "county", 40);
+    if (contactDetailsIn(county).length) return { error: "Leave phone numbers and emails out of the county." };
+    patch.county = county || null;
+  }
+  const db = await createDatabaseClient();
+  const { data, error } = await db.from("scout_prospects").update(patch).eq("id", id).select("id").maybeSingle();
+  if (error || !data) {
+    console.warn(`Deal not saved: ${error?.code ?? "no row"}`);
+    return { error: MISSING_TABLE.has(error?.code ?? "") ? PIPELINE_SETUP : error?.code === "23514" ? "A won deal needs at least one offer." : "Couldn't save it (it may not be your card)." };
+  }
+  revalidatePath("/sales", "layout");
+  return { ok: true };
+}
+
+/** Owner: confirm a win (only then it counts for MRR and commission), or take the confirmation back. */
+export async function confirmWin(form: FormData) {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return;
+  const id = text(form, "prospectId", 40);
+  if (!isUuid(id)) return;
+  const undo = form.get("undo") === "1";
+  const db = await createDatabaseClient();
+  const { error } = await db.from("scout_prospects").update({ won_confirmed_at: undo ? null : new Date().toISOString() }).eq("id", id).eq("status", "won");
+  if (error) console.warn(`Win confirmation refused: ${error.code}`);
+  revalidatePath("/sales", "layout");
 }
 
 // ---------------------------------------------------------------- SEO Watcher (0027, docs/SEO_WATCHER_PLAN.md Phase B)

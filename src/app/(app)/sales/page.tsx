@@ -12,6 +12,7 @@ import { Provenance } from "@/components/labels/labels";
 import { AuditDoors, AuditsCard } from "@/components/sales/AuditsCard";
 import { SalesLeaderboard } from "@/components/sales/SalesLeaderboard";
 import { ScoutCard } from "@/components/scout/ScoutCard";
+import { PipelineSection, type PipelineParams } from "@/components/pipeline/PipelineSection";
 import { LeadRow } from "@/components/sales/LeadRow";
 import { PipelineHealthCard } from "@/components/sales/PipelineHealthCard";
 import { RefreshLeadsButton } from "@/components/sales/RefreshLeadsButton";
@@ -75,7 +76,7 @@ function LeadList({ leads, sales, today, canTouch, limit = 25 }: { leads: SalesL
 }
 
 /** Salespeople's Sales tab: refresh, follow-ups, and every open sales lead (Mine / Everyone's). */
-async function SalespersonSales({ who }: { who?: string }) {
+async function SalespersonSales({ who, board }: { who?: string; board: PipelineParams }) {
   const me = (await getMember())!;
   const refresh = autoRefreshLeads().catch(() => undefined);
   const sales = await getSales();
@@ -92,6 +93,7 @@ async function SalespersonSales({ who }: { who?: string }) {
       <PageHeader title="Sales" subtitle="Your leads and follow-ups" action={<SalesLeaderboard variant="card" owner={false} />} />
       <SalesLeaderboard variant="chips" owner={false} />
       <AuditDoors />
+      <PipelineSection params={board} path="/sales" limit={5} />
       {!sales.ready || !sales.pipelines.some((p) => p.active) ? (
         <>
           <p className="glass rounded-3xl px-4 py-3 text-sm text-muted">The owner hasn&apos;t picked the sales pipelines yet.</p>
@@ -213,9 +215,11 @@ async function LeadSales({ member }: { member: { role: string } }) {
   );
 }
 
-export default async function SalesPage({ searchParams }: { searchParams: Promise<{ who?: string }> }) {
+export default async function SalesPage({ searchParams }: { searchParams: Promise<{ who?: string } & PipelineParams> }) {
   const viewer = usesDatabase() ? await getMember() : null;
-  if (viewer?.role === "sales") return <SalespersonSales who={(await searchParams).who} />;
+  const sp = await searchParams;
+  const board: PipelineParams = { rep: sp.rep, county: sp.county, offer: sp.offer };
+  if (viewer?.role === "sales") return <SalespersonSales who={sp.who} board={board} />;
   if (usesDatabase() && !isLead(viewer?.role)) return <RoleNotice title="Sales" />;
   const today = getToday();
   const prospects = getProspects();
@@ -298,6 +302,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       />
       {(viewer || showSamples) && <SalesLeaderboard variant="chips" owner={viewer?.role === "owner"} />}
       {(viewer || showSamples) && <AuditDoors />}
+      {(viewer || showSamples) && <PipelineSection params={board} path="/sales" limit={5} />}
       {viewer && <LeadSales member={viewer} />}
       {showSamples && samples}
     </>
