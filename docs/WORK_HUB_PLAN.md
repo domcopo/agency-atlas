@@ -184,7 +184,7 @@ That is a bigger, security-sensitive change. I recommend leaving it out of this 
 - Saving fields on their own could save a half-typed value. To avoid that, they save when you leave the field (not on every keystroke) and only when the value changed.
 - The founder can still be assigned work. "Not available" only changes the Team view's numbers.
 
-## Developers see "Done when" (approved and built 2026-11-27; 0039 written, not run)
+## Developers see "Done when" (built, pushed and live 2026-11-27; 0039 run by the owner)
 
 **Why:** "Done when" says what finished looks like. Developers need it most, but today only the owner and managers see it. Developers read their list through the `my_work` database view, which was built before the column existed.
 
