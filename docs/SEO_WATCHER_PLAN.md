@@ -258,3 +258,43 @@ Order can change, e.g. F before C/D if a live "stock market" matters more than t
 6. **Migration number clash:** Scout and client care both claim `0024`. Which keeps it? The Watcher takes the next free number after both and the Audits area.
 7. **Scheduled checks (Phase F):** OK in principle to add one token-checked scheduled route, or prefer "refresh when someone opens it"?
 8. **Phase order:** A → B → C → D → E → F, or bring F (automatic data) earlier?
+
+## Next stages, proposed 2026-11-28 (F → C → D → E), waiting for the owner's OK
+
+**What changed since the first plan:** "Run audit" (E1, `0035`) already lets Atlas call DataForSEO itself through `src/lib/audit/sources/dataforseo.ts` (approved read-only POST exception, login in Vercel only). The Watcher reuses that module and its allowlist (organic + Maps "live" lookups and search volume are already on it), so in-app rounds need **no new outside service and no new exception**.
+
+### F1. Rounds inside Atlas + a schedule per watched thing
+- **"Run now"** on a round: cost shown first, the same database cap (`0027`), work done in `after()` like Run audit, results go through the same checker as attached results (`parseWatchResults` rules). The copy-prompt route stays as "Advanced".
+- **Settle to the real cost** (like `0037` for audits): the worst-case estimate is held while a round runs, then the unused part is given back, so the $20 cap counts what was really spent.
+- **How often**, per watched thing: every week / every 2 weeks / monthly / every 3 months / only when I tap Run. The board shows "next check" per row.
+- **How "automatic" works (recommended): catch-up on open.** When the owner or a manager opens Atlas and something is due, Atlas starts that round in the background as that person (the same pattern as the daily GoHighLevel sync). Why not a true timer (Vercel Cron)? A timer runs with nobody signed in, so it would need a database key that skips all the database's security rules, which CLAUDE.md forbids in the app. Catch-up on open keeps every check under the signed-in person's rules. Trade-off: if nobody opens Atlas for days, the round waits until someone does (then runs once, never "makes up" missed weeks).
+- **Room warnings** stay as decided: at 80% of the cap Atlas asks the owner; it never raises anything itself. Before each automatic round, a round that would pass the cap is skipped and listed as "waiting for room".
+
+### F2. Track more than clients
+The watch list gets three kinds (owner/managers manage them; nothing here is ever contacted):
+1. **Client**: as today.
+2. **Tracked business**: a website we don't work for: a prospect we're courting (can link to a Scout prospect or lead), or a competitor we want its own chart for. Same keywords × cities lists.
+3. **Market watch**: keywords × cities with **no website**: who holds the top spots and how demand moves (feeds Opportunity markets and Scout).
+- Competitors of a client are **already free**: the same Google results page that gives the client's position lists everyone else, so tracking them costs nothing extra.
+- Tracked businesses and market watches never show a client's name and never go into client reports.
+
+**Rough real cost** (DataForSEO live prices, to confirm against your DataForSEO dashboard on the first run): about **$0.004 per keyword × city check** (organic + Maps) plus ~$0.08 per city per month for search volumes. A full client (25 keywords × 5 cities) every 2 weeks ≈ **$1.50/month**; monthly ≈ $0.90; every 3 months ≈ $0.30; a market watch of 10 keywords × 3 cities monthly ≈ $0.35. **$20/month covers roughly 10–12 fully loaded every-2-weeks clients** plus some tracking.
+
+### C. USA map
+As in section 6. Better news: the Census town positions are already in Atlas (`src/lib/audit/us-place-coords.json`), so every city gets its map spot without a lookup. Still needed: all-50-state outlines (one free Census download on this Mac, with your OK; only the small simplified file ~60 KB goes into the app). Layers: clients, tracked businesses, market watches, opportunities; replay slider; still when "reduce motion" is on. $0.
+
+### D. Reports + upsell + Google Business Profile checklist
+As in section 8. Monthly report pages (print to PDF) made for a person to review; the app never sends. Upsell page only when `upsellDue` says yes (already built and tested). GBP checklist from the Maps result (rating, reviews, category, website link, hours) plus what a person ticks. New table `watch_reports` (frozen facts, draft → reviewed → "marked sent by"). Wording by a person. $0.
+
+### E. SEO coach (AI)
+As in section 7. On tap only ("Review this client"), names swapped for codes, no tools, inside the **existing** AI budget (not raised), each suggestion cites its facts, a person taps "Add as work order" or "Dismiss". Optional later: AI drafts the report's words (same budget).
+
+### Database
+One new migration for F (number confirmed at build time; next free is **0041** today): schedule + kind columns on the watch list, tracked targets, settle rows; RLS + `aal2` + break-in tests as always. D adds `watch_reports`, E adds `watch_coach_notes` (same migration if built together, otherwise the next number). The app keeps working before they're run ("needs 00NN").
+
+### Done means
+- F: you set each client's schedule; opening Atlas starts due rounds without copy/paste; the cap counts the real cost; tracked businesses and market watches have their own charts.
+- C: the map shows every watched place across the US, animated, still with reduce motion.
+- D: a monthly report you can review, print and send yourself; upsell only when earned.
+- E: "Review this client" gives cited suggestions you turn into work orders.
+- Each stage: `npm run check` and `npm run test:rls` pass; I click through the demo, and the real screens on a test client after you run the migration.
