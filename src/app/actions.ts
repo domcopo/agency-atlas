@@ -88,7 +88,8 @@ import { parseScoutResults, SCOUT_RESULTS_MAX_BYTES } from "@/lib/scout-intake";
 import { autoSyncDue, CARE_RULES, parseCarePlan, parseMonthly, similarClients, uniqueSlug } from "@/lib/care";
 import { parseAuditConfig } from "@/lib/audit/config";
 import { cleanCity, cleanDomain, cleanKeyword, cleanNiche, cleanPosition } from "@/lib/watch/lists";
-import { buildRoundScope, nyToday, parseWatchResults, roundEstimate, volumesDue, WATCH_RESULTS_MAX_BYTES } from "@/lib/watch/rounds";
+import { buildRoundScope, nyToday, parseWatchResults, roundEstimate, volumesDue, WATCH_RESULTS_MAX_BYTES, type WatchResults } from "@/lib/watch/rounds";
+import { asEveryDays, LIVE_RULES, liveResults, pickDue, planLiveRound, type LiveOwner } from "@/lib/watch/live";
 import { buildAuditConfig, INTAKE_DEFAULTS, INTAKE_LIMITS, parseIntake, parsePlans, splitList } from "@/lib/audit/intake";
 import { parseSections } from "@/lib/audit/sections";
 import { parseAdsIntake, parseAdsPlans, parseAdsSections } from "@/lib/audit/ads";
@@ -4387,6 +4388,15 @@ function watchDone(message: string): WatchFormState {
   return { ok: true, message };
 }
 
+/** A watched client's or a tracked target's id → the column its lists use (0041). */
+async function watchOwner(id: string): Promise<{ col: "client_id" | "target_id"; row: { client_id: string } | { target_id: string } } | null> {
+  if (!isUuid(id)) return null;
+  const watch = await getWatch();
+  if (watch.clients.some((c) => c.id === id)) return { col: "client_id", row: { client_id: id } };
+  if (watch.targets.some((t) => t.id === id)) return { col: "target_id", row: { target_id: id } };
+  return null;
+}
+
 /** Start (or resume) watching a client: website + what they do. */
 export async function watchClient(_prev: WatchFormState, form: FormData): Promise<WatchFormState> {
   await notWhilePreviewing();
@@ -4401,9 +4411,11 @@ export async function watchClient(_prev: WatchFormState, form: FormData): Promis
   const db = await createDatabaseClient();
   const existing = await db.from("watch_clients").select("client_id").eq("client_id", clientId).maybeSingle();
   if (existing.error) return watchFail(existing.error.code, "Couldn't check the watch list.");
+  // How often (0041); the field is only on the form once 0041 has been run.
+  const every = form.has("everyDays") ? { every_days: asEveryDays(text(form, "everyDays", 4)) } : {};
   const res = existing.data
-    ? await db.from("watch_clients").update({ domain: domain.domain, niche: niche.niche, active: true }).eq("client_id", clientId)
-    : await db.from("watch_clients").insert({ client_id: clientId, domain: domain.domain, niche: niche.niche, added_by: me.userId });
+    ? await db.from("watch_clients").update({ domain: domain.domain, niche: niche.niche, active: true, ...every }).eq("client_id", clientId)
+    : await db.from("watch_clients").insert({ client_id: clientId, domain: domain.domain, niche: niche.niche, added_by: me.userId, ...every });
   if (res.error) return watchFail(res.error.code, "Couldn't start watching that client.");
   return watchDone("Watching. Add keywords and cities next.");
 }
@@ -4425,8 +4437,8 @@ export async function addWatchKeyword(_prev: WatchFormState, form: FormData): Pr
   await notWhilePreviewing();
   const me = await watchEditor();
   if ("error" in me) return me;
-  const clientId = text(form, "clientId", 40);
-  if (!isUuid(clientId)) return { error: "Unknown client." };
+  const owner = await watchOwner(text(form, "clientId", 40));
+  if (!owner) return { error: "Unknown client." };
   const words = text(form, "keywords", 2000).split(/[\n,]+/).map((k) => k.trim()).filter(Boolean);
   if (!words.length) return { error: "Type a keyword (one per line, or separated by commas)." };
   if (words.length > 25) return { error: "Add up to 25 at a time." };
@@ -4440,7 +4452,7 @@ export async function addWatchKeyword(_prev: WatchFormState, form: FormData): Pr
   const db = await createDatabaseClient();
   let added = 0;
   for (const keyword of cleaned) {
-    const { error } = await db.from("watch_keywords").insert({ client_id: clientId, keyword, money });
+    const { error } = await db.from("watch_keywords").insert({ ...owner.row, keyword, money });
     if (error && error.code !== "23505") {
       return added ? { ...watchFail(error.code, "Couldn't add the rest."), message: `${added} added before that.` } : watchFail(error.code, "Couldn't add that keyword.");
     }
@@ -4467,14 +4479,16 @@ export async function addWatchMarket(_prev: WatchFormState, form: FormData): Pro
   await notWhilePreviewing();
   const me = await watchEditor();
   if ("error" in me) return me;
-  const clientId = text(form, "clientId", 40);
-  if (!isUuid(clientId)) return { error: "Unknown client." };
+  const owner = await watchOwner(text(form, "clientId", 40));
+  if (!owner) return { error: "Unknown client." };
   const city = cleanCity(text(form, "city", 80), text(form, "state", 4));
   if (!city.ok) return { error: city.error };
   const pos = cleanPosition(text(form, "lat", 20), text(form, "lng", 20));
   if (!pos.ok) return { error: pos.error };
+  // The map spot comes from the Census town list when it knows the town (USA map, stage C).
+  const known = pos.lat === null ? placePosition(city.state, city.city) : null;
   const db = await createDatabaseClient();
-  const { error } = await db.from("watch_markets").insert({ client_id: clientId, city: city.city, state: city.state, lat: pos.lat, lng: pos.lng });
+  const { error } = await db.from("watch_markets").insert({ ...owner.row, city: city.city, state: city.state, lat: known?.[0] ?? pos.lat, lng: known?.[1] ?? pos.lng });
   if (error) return watchFail(error.code, "Couldn't add that city.");
   return watchDone(`${city.city}, ${city.state} added.`);
 }
@@ -4496,12 +4510,12 @@ export async function addWatchCompetitor(_prev: WatchFormState, form: FormData):
   await notWhilePreviewing();
   const me = await watchEditor();
   if ("error" in me) return me;
-  const clientId = text(form, "clientId", 40);
-  if (!isUuid(clientId)) return { error: "Unknown client." };
+  const owner = await watchOwner(text(form, "clientId", 40));
+  if (!owner) return { error: "Unknown client." };
   const domain = cleanDomain(text(form, "domain", 200));
   if (!domain.ok) return { error: domain.error };
   const db = await createDatabaseClient();
-  const { error } = await db.from("watch_competitors").insert({ client_id: clientId, domain: domain.domain });
+  const { error } = await db.from("watch_competitors").insert({ ...owner.row, domain: domain.domain });
   if (error) return watchFail(error.code, "Couldn't add that competitor.");
   return watchDone(`${domain.domain} added.`);
 }
@@ -4530,7 +4544,9 @@ export async function importWatchFromAudit(_prev: WatchFormState, form: FormData
   if (!imp) return { error: "That audit can't be read (or has no settings yet)." };
   const watch = await getWatch();
   if (!watch.ready || !watch.settings) return { error: WATCH_SETUP };
-  if (!watch.clients.some((c) => c.id === clientId)) return { error: "Start watching this client first." };
+  const owner = await watchOwner(clientId);
+  if (!owner) return { error: "Start watching this client first." };
+  const oc = owner.col;
   const lim = watch.settings;
   const room = (used: number, max: number) => Math.max(0, max - used);
   const kwUsed = watch.keywords.filter((k) => k.clientId === clientId && k.active);
@@ -4542,15 +4558,15 @@ export async function importWatchFromAudit(_prev: WatchFormState, form: FormData
   const db = await createDatabaseClient();
   const opts = { ignoreDuplicates: true } as const;
   if (newMarkets.length) {
-    const r = await db.from("watch_markets").upsert(newMarkets.map((m) => ({ client_id: clientId, city: m.city, state: m.state, lat: m.lat, lng: m.lng })), { ...opts, onConflict: "client_id,city,state" });
+    const r = await db.from("watch_markets").upsert(newMarkets.map((m) => ({ ...owner.row, city: m.city, state: m.state, lat: m.lat, lng: m.lng })), { ...opts, onConflict: `${oc},city,state` });
     if (r.error) return watchFail(r.error.code, "Couldn't copy the audit's cities.");
   }
   if (newComps.length) {
-    const r = await db.from("watch_competitors").upsert(newComps.map((d) => ({ client_id: clientId, domain: d, source: "audit" })), { ...opts, onConflict: "client_id,domain" });
+    const r = await db.from("watch_competitors").upsert(newComps.map((d) => ({ ...owner.row, domain: d, source: "audit" })), { ...opts, onConflict: `${oc},domain` });
     if (r.error) return watchFail(r.error.code, "Couldn't copy the audit's competitors.");
   }
   if (newKws.length) {
-    const r = await db.from("watch_keywords").upsert(newKws.map((k) => ({ client_id: clientId, keyword: k.keyword, money: k.money })), { ...opts, onConflict: "client_id,keyword" });
+    const r = await db.from("watch_keywords").upsert(newKws.map((k) => ({ ...owner.row, keyword: k.keyword, money: k.money })), { ...opts, onConflict: `${oc},keyword` });
     if (r.error) return watchFail(r.error.code, "Couldn't copy the audit's keywords.");
   }
   // Starting positions: the audit checked the whole region, so they go on the home city.
@@ -4558,14 +4574,14 @@ export async function importWatchFromAudit(_prev: WatchFormState, form: FormData
   if (imp.retrieved && imp.baseline.length && imp.markets[0]) {
     const home = imp.markets[0];
     const [mk, kw] = await Promise.all([
-      db.from("watch_markets").select("id").eq("client_id", clientId).eq("city", home.city).eq("state", home.state).maybeSingle(),
-      db.from("watch_keywords").select("id, keyword").eq("client_id", clientId).limit(500),
+      db.from("watch_markets").select("id").eq(oc, clientId).eq("city", home.city).eq("state", home.state).maybeSingle(),
+      db.from("watch_keywords").select("id, keyword").eq(oc, clientId).limit(500),
     ]);
     const ids = new Map((kw.data ?? []).map((k) => [k.keyword as string, k.id as string]));
     if (mk.data) {
       const rows = imp.baseline.flatMap((b) => {
         const id = ids.get(b.keyword);
-        return id ? [{ client_id: clientId, keyword_id: id, market_id: mk.data!.id as string, checked_on: imp.retrieved!, organic: b.organic, source: "audit" }] : [];
+        return id ? [{ ...owner.row, keyword_id: id, market_id: mk.data!.id as string, checked_on: imp.retrieved!, organic: b.organic, source: "audit" }] : [];
       });
       if (rows.length) {
         const r = await db.from("watch_rank_checks").upsert(rows, { ...opts, onConflict: "keyword_id,market_id,checked_on" }).select("id");
@@ -4655,49 +4671,260 @@ export async function attachWatchResults(_prev: WatchFormState, form: FormData):
   const run = watch.runs.find((r) => r.id === runId);
   if (!run) return { error: "That round can't be found." };
   if (run.status === "attached") return { error: "Results are already attached to this round." };
-  const parsed = parseWatchResults(raw, buildRoundScope(runId, run.clientIds, watch.keywords, watch.markets, nyToday()));
+  const parsed = parseWatchResults(raw, buildRoundScope(runId, [...run.clientIds, ...run.targetIds], watch.keywords, watch.markets, nyToday()));
   if (!parsed.ok) return { error: parsed.error };
-  const { results } = parsed;
   const db = await createDatabaseClient();
+  const saved = await saveWatchResults(db, runId, parsed.results, new Set(run.targetIds), watch.markets);
+  if ("error" in saved) return watchFail(saved.code, saved.error);
+  const done = await db.from("watch_runs").update({ status: "attached", actual_usd: parsed.results.costUsd, checks_saved: saved.checks }).eq("id", runId);
+  if (done.error) console.warn(`Watcher round not marked attached: ${done.error.code}`);
+  const { results } = parsed;
+  return watchDone(`Saved ${saved.checks} rank checks and ${results.volumes.length} search volumes${results.skipped ? ` (${results.skipped} rows didn't match and were left out)` : ""}.`);
+}
+
+/**
+ * Saves checked results (history only grows; a repeat of the same day is skipped). Rows carry
+ * the watched client's or tracked target's id; `targets` says which ids are targets (0041).
+ */
+async function saveWatchResults(db: Db, runId: string, results: WatchResults, targets: ReadonlySet<string>, markets: { id: string; lat: number | null }[]): Promise<{ checks: number } | { error: string; code?: string }> {
+  const who = (id: string) => (targets.has(id) ? { target_id: id } : { client_id: id });
   const opts = { ignoreDuplicates: true } as const;
-  let saved = 0;
+  let checks = 0;
   if (results.ranks.length) {
     const r = await db
       .from("watch_rank_checks")
       .upsert(
-        results.ranks.map((x) => ({ run_id: runId, client_id: x.clientId, keyword_id: x.keywordId, market_id: x.marketId, checked_on: results.checkedOn, organic: x.organic, pack: x.pack, url: x.url, others: x.others, source: "dataforseo" })),
+        results.ranks.map((x) => ({ run_id: runId, ...who(x.clientId), keyword_id: x.keywordId, market_id: x.marketId, checked_on: results.checkedOn, organic: x.organic, pack: x.pack, url: x.url, others: x.others, source: "dataforseo" })),
         { ...opts, onConflict: "keyword_id,market_id,checked_on" },
       )
       .select("id");
     if (r.error) {
       console.warn(`Watcher results refused: ${r.error.code}`);
-      return watchFail(r.error.code, "Couldn't save the rank checks.");
+      return { error: "Couldn't save the rank checks.", code: r.error.code };
     }
-    saved += r.data?.length ?? 0;
+    checks = r.data?.length ?? 0;
   }
   if (results.volumes.length) {
     const r = await db
       .from("watch_volumes")
       .upsert(
-        results.volumes.map((v) => ({ run_id: runId, client_id: v.clientId, market_id: v.marketId, keyword: v.keyword, month: v.month, volume: v.volume, cpc_usd: v.cpcUsd, source: "dataforseo" })),
+        results.volumes.map((v) => ({ run_id: runId, ...who(v.clientId), market_id: v.marketId, keyword: v.keyword, month: v.month, volume: v.volume, cpc_usd: v.cpcUsd, source: "dataforseo" })),
         { ...opts, onConflict: "market_id,keyword,month" },
       )
       .select("id");
     if (r.error) {
       console.warn(`Watcher volumes refused: ${r.error.code}`);
-      return watchFail(r.error.code, "Couldn't save the search volumes.");
+      return { error: "Couldn't save the search volumes.", code: r.error.code };
     }
   }
   // Map positions: only fill in cities that don't have one yet.
   for (const m of results.markets) {
-    const known = watch.markets.find((x) => x.id === m.marketId);
+    const known = markets.find((x) => x.id === m.marketId);
     if (!known || known.lat !== null) continue;
     const r = await db.from("watch_markets").update({ lat: m.lat, lng: m.lng, location_code: m.locationCode }).eq("id", m.marketId);
     if (r.error) console.warn(`Watcher map position refused: ${r.error.code}`);
   }
-  const done = await db.from("watch_runs").update({ status: "attached", actual_usd: results.costUsd, checks_saved: saved }).eq("id", runId);
-  if (done.error) console.warn(`Watcher round not marked attached: ${done.error.code}`);
-  return watchDone(`Saved ${saved} rank checks and ${results.volumes.length} search volumes${results.skipped ? ` (${results.skipped} rows didn't match and were left out)` : ""}.`);
+  return { checks };
+}
+
+// ---------------------------------------------------------------- Watcher stage F (0041): schedules,
+// tracked targets, rounds inside Atlas. DataForSEO is called only through the approved read-only
+// module (the same lookups Run audit already uses); results go through the same checker as a
+// pasted results file. Nothing is sent anywhere else, and nothing about our clients but their
+// website, keywords and cities leaves Atlas.
+
+const NEEDS_0041 = "This needs one setup step first (run 0041 in Supabase).";
+
+/** How often a watched client or tracked target is checked (empty = only when someone taps Run). */
+export async function setWatchSchedule(form: FormData): Promise<void> {
+  await notWhilePreviewing();
+  const me = await watchEditor();
+  if ("error" in me) return;
+  const owner = await watchOwner(text(form, "id", 40));
+  if (!owner) return;
+  const every = asEveryDays(text(form, "everyDays", 4));
+  const db = await createDatabaseClient();
+  const { error } = owner.col === "client_id"
+    ? await db.from("watch_clients").update({ every_days: every }).eq("client_id", (owner.row as { client_id: string }).client_id)
+    : await db.from("watch_targets").update({ every_days: every }).eq("id", (owner.row as { target_id: string }).target_id);
+  if (error) console.warn(`Watcher schedule refused: ${error.code}`);
+  revalidatePath("/growth/watcher", "layout");
+}
+
+/** Start tracking something that isn't our client: a business's website, or a market (no website). */
+export async function addWatchTarget(_prev: WatchFormState, form: FormData): Promise<WatchFormState> {
+  await notWhilePreviewing();
+  const me = await watchEditor();
+  if ("error" in me) return me;
+  const watch = await getWatch();
+  if (!watch.ready) return { error: WATCH_SETUP };
+  if (!watch.scheduled) return { error: NEEDS_0041 };
+  const kind = text(form, "kind", 10) === "market" ? "market" : "business";
+  const label = text(form, "label", 60).replace(/[<>{}\\]/g, "").trim();
+  if (label.length < 2) return { error: "Give it a short name (2 to 60 letters)." };
+  const niche = cleanNiche(text(form, "niche", 60));
+  if (!niche.ok) return { error: niche.error };
+  let domain: string | null = null;
+  if (kind === "business") {
+    const d = cleanDomain(text(form, "domain", 200));
+    if (!d.ok) return { error: d.error };
+    if (watch.clients.some((c) => c.domain === d.domain)) return { error: "That website belongs to a watched client already." };
+    domain = d.domain;
+  }
+  const db = await createDatabaseClient();
+  const { data, error } = await db.from("watch_targets").insert({ kind, label, domain, niche: niche.niche, every_days: asEveryDays(text(form, "everyDays", 4)) }).select("id").single();
+  if (error || !data) return error?.code === "23514" ? { error: "That was refused: names and types can't hold phone numbers or emails." } : watchFail(error?.code, "Couldn't add it.");
+  revalidatePath("/growth/watcher", "layout");
+  redirect(`/growth/watcher/t/${data.id as string}`);
+}
+
+/** Pause or resume tracking (history stays). */
+export async function setWatchTargetActive(form: FormData): Promise<void> {
+  await notWhilePreviewing();
+  const me = await watchEditor();
+  if ("error" in me) return;
+  const id = text(form, "id", 40);
+  if (!isUuid(id)) return;
+  const db = await createDatabaseClient();
+  const { error } = await db.from("watch_targets").update({ active: text(form, "active", 5) === "true" }).eq("id", id);
+  if (error) console.warn(`Watcher tracking pause refused: ${error.code}`);
+  revalidatePath("/growth/watcher", "layout");
+}
+
+type LiveStart = { runId: string; owner: LiveOwner; isTarget: boolean; volumes: boolean } | { error: string };
+
+/** Writes the round (its worst-case estimate under the cap) for one watched client or target. */
+async function startLiveRound(db: Db, ownerId: string, mode: "app" | "auto"): Promise<LiveStart> {
+  if (!isDataForSeoConfigured()) return { error: "DataForSEO isn't connected yet. The owner adds its login in Vercel's settings." };
+  const watch = await getWatch();
+  if (!watch.ready || !watch.settings) return { error: WATCH_SETUP };
+  if (!watch.scheduled) return { error: NEEDS_0041 };
+  const client = watch.clients.find((c) => c.id === ownerId && c.active);
+  const target = watch.targets.find((t) => t.id === ownerId && t.active);
+  if (!client && !target) return { error: "That isn't being watched right now." };
+  const owner: LiveOwner = {
+    id: ownerId,
+    domain: client ? client.domain : target!.domain,
+    competitors: watch.competitors.filter((c) => c.clientId === ownerId && c.active).map((c) => c.domain),
+    keywords: watch.keywords.filter((k) => k.clientId === ownerId && k.active).map((k) => ({ id: k.id, keyword: k.keyword })),
+    markets: watch.markets.filter((m) => m.clientId === ownerId && m.active).map((m) => ({ id: m.id, city: m.city, state: m.state })),
+  };
+  const volumes = volumesDue(watch.lastVolumeMonth[ownerId] ?? null, nyToday());
+  const plan = planLiveRound(owner, volumes);
+  if (!plan.pairs) return { error: "Add at least one keyword and one city first." };
+  const left = Math.max(0, watch.settings.capUsd - watch.spentThisMonthUsd);
+  if (plan.estimateUsd > left) {
+    return { error: `This round could cost up to $${plan.estimateUsd.toFixed(2)}, but only $${left.toFixed(2)} of the $${watch.settings.capUsd.toFixed(2)} monthly cap is left. The owner can raise the cap on Watched clients.` };
+  }
+  const run = await db
+    .from("watch_runs")
+    .insert({ client_ids: client ? [ownerId] : [], target_ids: target ? [ownerId] : [], pairs: plan.pairs, volumes, est_usd: plan.estimateUsd, mode })
+    .select("id")
+    .single();
+  if (run.error || !run.data) {
+    const m = run.error?.message ?? "";
+    console.warn(`Watcher live round refused: ${run.error?.code}`);
+    return { error: m.includes("already running") ? "A round for this is already running. Give it a minute or two." : m.includes("cap") ? "That would go over the monthly Watcher cap, so the round won't go ahead." : "Couldn't start the round." };
+  }
+  return { runId: run.data.id as string, owner, isTarget: !client, volumes };
+}
+
+/** The lookups, then the same checker and save as a pasted results file. Never throws. */
+async function runLiveRound(db: Db, start: Exclude<LiveStart, { error: string }>, markets: { id: string; city: string; state: string; lat: number | null }[]) {
+  const { runId, owner } = start;
+  const plan = planLiveRound(owner, start.volumes);
+  const deadline = Date.now() + LIVE_RULES.deadlineMs;
+  const answers = new Map<string, DfsAnswer>();
+  const problems: string[] = [];
+  let costUsd = 0;
+  const finish = (status: "attached" | "failed", checks: number, error: string | null) =>
+    db.from("watch_runs").update({ status, actual_usd: Math.min(100, Math.round(costUsd * 10_000) / 10_000), checks_saved: checks, error: error ? error.slice(0, 300) : null }).eq("id", runId);
+  try {
+    const queue = [...plan.lookups];
+    const worker = async () => {
+      for (let l = queue.shift(); l; l = queue.shift()) {
+        // Stop starting new lookups at the time limit or once the estimate would be passed.
+        if (Date.now() > deadline || costUsd + LIVE_RULES.checkUsd > plan.estimateUsd) return;
+        try {
+          const a = await dfsLookup(l.path, l.task);
+          answers.set(l.id, a);
+          costUsd += a.costUsd ?? (l.path.includes("search_volume") ? LIVE_RULES.volumeUsd : LIVE_RULES.checkUsd);
+        } catch (e) {
+          if (!(e instanceof DfsError) || e.mayBeCharged) costUsd += LIVE_RULES.checkUsd;
+          if (problems.length < 2) problems.push(e instanceof DfsError ? e.message : "A lookup failed.");
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: LIVE_RULES.concurrency }, worker));
+    if (!answers.size) {
+      await finish("failed", 0, `Nothing came back from DataForSEO. ${problems[0] ?? ""}`.trim());
+      return;
+    }
+    const today = nyToday();
+    const positions = new Map<string, [number, number]>();
+    for (const m of markets) {
+      if (m.lat !== null || !owner.markets.some((x) => x.id === m.id)) continue;
+      const p = placePosition(m.state, m.city);
+      if (p) positions.set(m.id, p);
+    }
+    const file = liveResults({ runId, owner, answers, checkedOn: today, costUsd, positions });
+    const scopeKeywords = owner.keywords.map((k) => ({ ...k, clientId: owner.id, active: true }));
+    const scopeMarkets = owner.markets.map((m) => ({ id: m.id, clientId: owner.id, active: true }));
+    const parsed = parseWatchResults(JSON.stringify(file), buildRoundScope(runId, [owner.id], scopeKeywords, scopeMarkets, today));
+    if (!parsed.ok) {
+      await finish("failed", 0, parsed.error);
+      return;
+    }
+    const saved = await saveWatchResults(db, runId, parsed.results, new Set(start.isTarget ? [owner.id] : []), markets);
+    if ("error" in saved) {
+      await finish("failed", 0, saved.error);
+      return;
+    }
+    const missed = plan.lookups.length - answers.size;
+    await finish("attached", saved.checks, missed > 0 ? `${missed} of ${plan.lookups.length} lookups didn't answer; those keyword × city spots were skipped this round. ${problems[0] ?? ""}`.trim() : null);
+  } catch (e) {
+    console.warn(`Watcher live round crashed: ${e instanceof Error ? e.name : "unknown"}`);
+    await finish("failed", 0, "The round stopped unexpectedly. Nothing half-saved is shown; try again later.");
+  }
+}
+
+/** "Run now" on a watched client or tracked target (owner/managers). */
+export async function runWatchNow(_prev: WatchFormState, form: FormData): Promise<WatchFormState> {
+  await notWhilePreviewing();
+  const me = await watchEditor();
+  if ("error" in me) return me;
+  const id = text(form, "id", 40);
+  if (!isUuid(id)) return { error: "Unknown client." };
+  const db = await createDatabaseClient();
+  const start = await startLiveRound(db, id, "app");
+  if ("error" in start) return { error: start.error };
+  const markets = (await getWatch()).markets;
+  after(() => runLiveRound(db, start, markets));
+  revalidatePath("/growth/watcher", "layout");
+  redirect(`/growth/watcher/rounds/${start.runId}`);
+}
+
+/**
+ * Catch-up on open (owner's choice, 2026-11-28): when the owner or a manager opens Atlas and a
+ * watched client or target is due, ONE round starts in the background as that person, inside
+ * the monthly cap. No timer and no server key that skips the database's rules.
+ */
+export async function autoWatchRound(): Promise<void> {
+  await notWhilePreviewing(); // callers catch this; a preview never starts anything
+  const me = await getCurrentMember();
+  if (!me || !isLead(me.role) || !isDataForSeoConfigured()) return;
+  const watch = await getWatch();
+  if (!watch.ready || !watch.scheduled || !watch.settings) return;
+  const lastTried = (id: string) => watch.runs.find((r) => r.mode !== "prompt" && (r.clientIds.includes(id) || r.targetIds.includes(id)))?.createdAt ?? null;
+  const pairs = (id: string) => watch.keywords.filter((k) => k.clientId === id && k.active).length * watch.markets.filter((m) => m.clientId === id && m.active).length;
+  const items = [...watch.clients.filter((c) => c.active), ...watch.targets.filter((t) => t.active)].map((o) => ({ id: o.id, everyDays: o.everyDays, lastChecked: watch.lastChecked[o.id] ?? null, lastTriedAt: lastTried(o.id), pairs: pairs(o.id) }));
+  const due = pickDue(items, nyToday(), Date.now());
+  if (!due) return;
+  const db = await createDatabaseClient();
+  const start = await startLiveRound(db, due.id, "auto");
+  if ("error" in start) return; // over the cap, already running, or not set up: the board says why
+  const markets = watch.markets;
+  after(() => runLiveRound(db, start, markets));
 }
 
 // ---------------------------------------------------------------------------

@@ -452,6 +452,21 @@ describe("Watcher guardrails", () => {
     }
   });
 
+  it("rounds inside Atlas (0041): planned in pure code, called only from actions, owner/managers only, one at a time", async () => {
+    const { readFileSync } = await import("node:fs");
+    const live = readFileSync("src/lib/watch/live.ts", "utf8");
+    expect(live).not.toMatch(/dfsLookup|sources\/dataforseo|process\.env/);
+    const actions = readFileSync("src/app/actions.ts", "utf8");
+    const auto = actions.slice(actions.indexOf("export async function autoWatchRound"), actions.indexOf("\n}\n", actions.indexOf("export async function autoWatchRound")));
+    expect(auto).toMatch(/isLead\(me\.role\)/);
+    expect(auto.match(/startLiveRound\(/g)).toHaveLength(1);
+    expect(auto).toMatch(/pickDue\(/);
+    // The background work only ever saves through the same checker as a pasted results file.
+    const run = actions.slice(actions.indexOf("async function runLiveRound"), actions.indexOf("export async function runWatchNow"));
+    expect(run).toMatch(/parseWatchResults\(/);
+    expect(run).not.toMatch(/\.from\("watch_(rank_checks|volumes)"\)/);
+  });
+
   it("the round prompt carries websites, keywords and cities, never client names", async () => {
     const { readFileSync } = await import("node:fs");
     const page = readFileSync("src/app/(app)/growth/watcher/rounds/[id]/page.tsx", "utf8");

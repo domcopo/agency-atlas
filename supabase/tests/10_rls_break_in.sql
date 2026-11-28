@@ -3008,6 +3008,86 @@ select test.expect('select * from public.journey_steps', -1, 'signed out cannot 
 commit;
 
 -- ---------------------------------------------------------------------------
+-- 7x2. SEO Watcher schedules and tracking (0041): how often, tracked businesses and markets
+--      (owner/managers only), rounds inside Atlas (one at a time), the 30% floor on the cap.
+--      Continues from 7x: this month's rounds so far count $4.10 + $15.00 of the $20 cap.
+-- ---------------------------------------------------------------------------
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.watch_clients set every_days = 14 where client_id = '00000000-0000-0000-0000-0000000007c1'$$, 1, 'owner checks a client every 2 weeks');
+select test.expect($$update public.watch_clients set every_days = 10 where client_id = '00000000-0000-0000-0000-0000000007c1'$$, -2, 'only weekly, 2-weekly, monthly or 3-monthly schedules');
+select test.expect($$insert into public.watch_targets (id, kind, label, domain, niche, every_days) values ('00000000-0000-0000-0000-0000000007f1', 'business', 'Rival roofer (test)', 'rival-two.example.com', 'Roofing', 30)$$, 1, 'owner tracks a business that is not a client');
+select test.expect($$insert into public.watch_targets (id, kind, label, niche) values ('00000000-0000-0000-0000-0000000007f2', 'market', 'Roofing, test area', 'Roofing')$$, 1, 'owner adds a market watch (no website)');
+select test.expect($$insert into public.watch_targets (kind, label, domain, niche) values ('market', 'Market with a site', 'x.example.com', 'Roofing')$$, -2, 'a market watch has no website');
+select test.expect($$insert into public.watch_targets (kind, label, niche) values ('business', 'Business without a site', 'Roofing')$$, -2, 'a tracked business needs its website');
+select test.expect($$insert into public.watch_targets (kind, label, domain, niche) values ('business', 'Call 330-555-0100', 'y.example.com', 'Roofing')$$, -2, 'tracked names refuse phone numbers');
+select test.expect($$insert into public.watch_targets (kind, label, domain, niche, added_by) values ('business', 'Someone else', 'z.example.com', 'Roofing', '00000000-0000-0000-0000-0000000000a2')$$, 1, 'a target added "in someone else''s name"...');
+select test.expect($$select * from public.watch_targets where added_by = '00000000-0000-0000-0000-0000000000a2'$$, 0, '...is stamped with the real person instead');
+select test.expect($$update public.watch_targets set kind = 'market' where id = '00000000-0000-0000-0000-0000000007f1'$$, -1, 'a target''s kind cannot be changed');
+select test.expect($$insert into public.watch_keywords (id, target_id, keyword) values ('00000000-0000-0000-0000-0000000007b9', '00000000-0000-0000-0000-0000000007f1', 'roof repair')$$, 1, 'owner adds a keyword to a tracked business');
+select test.expect($$insert into public.watch_keywords (target_id, keyword) values ('00000000-0000-0000-0000-0000000007f1', 'roof repair')$$, -3, 'the same keyword twice for a target is refused');
+select test.expect($$insert into public.watch_keywords (client_id, target_id, keyword) values ('00000000-0000-0000-0000-0000000007c1', '00000000-0000-0000-0000-0000000007f1', 'both owners')$$, -2, 'a keyword belongs to a client OR a target, not both');
+select test.expect($$insert into public.watch_keywords (keyword) values ('no owner')$$, -2, 'a keyword must belong to something');
+select test.expect($$insert into public.watch_markets (id, target_id, city, state) values ('00000000-0000-0000-0000-0000000007da', '00000000-0000-0000-0000-0000000007f1', 'Akron', 'OH')$$, 1, 'owner adds a city to a tracked business');
+select test.expect($$update public.watch_keywords set target_id = '00000000-0000-0000-0000-0000000007f2' where id = '00000000-0000-0000-0000-0000000007b9'$$, -1, 'a keyword cannot be moved to another target');
+select test.expect($$insert into public.watch_runs (id, target_ids, client_ids, pairs, est_usd, mode) values ('00000000-0000-0000-0000-0000000007ea', '{00000000-0000-0000-0000-0000000007f1}', '{}', 1, 0.5, 'app')$$, 1, 'owner runs a round inside Atlas for a tracked business');
+select test.expect($$insert into public.watch_runs (target_ids, client_ids, pairs, est_usd, mode) values ('{00000000-0000-0000-0000-0000000007f1}', '{}', 1, 0.1, 'auto')$$, -2, 'a second round for the same thing can''t start while one is running');
+select test.expect($$insert into public.watch_runs (id, target_ids, client_ids, pairs, est_usd) values ('00000000-0000-0000-0000-0000000007eb', '{00000000-0000-0000-0000-0000000007f1}', '{}', 1, 0.1)$$, 1, 'a copied-prompt round is not blocked by it');
+select test.expect($$insert into public.watch_runs (target_ids, client_ids, pairs, est_usd, mode) values ('{00000000-0000-0000-0000-0000000009f9}', '{}', 1, 0.1, 'app')$$, -2, 'rounds name only real tracked targets');
+select test.expect($$insert into public.watch_runs (target_ids, client_ids, pairs, est_usd) values ('{}', '{}', 1, 0.1)$$, -2, 'a round must check something');
+select test.expect($$insert into public.watch_rank_checks (run_id, target_id, keyword_id, market_id, checked_on, organic, pack, source) values ('00000000-0000-0000-0000-0000000007ea', '00000000-0000-0000-0000-0000000007f1', '00000000-0000-0000-0000-0000000007b9', '00000000-0000-0000-0000-0000000007da', (now() at time zone 'America/New_York')::date, 6, 0, 'dataforseo')$$, 1, 'a tracked business''s rank check is saved');
+select test.expect($$insert into public.watch_rank_checks (run_id, target_id, keyword_id, market_id, checked_on, organic, source) values ('00000000-0000-0000-0000-0000000007ea', '00000000-0000-0000-0000-0000000007f1', '00000000-0000-0000-0000-0000000007b9', '00000000-0000-0000-0000-0000000007d1', (now() at time zone 'America/New_York')::date, 6, 'dataforseo')$$, -2, 'a target''s keyword cannot be mixed with a client''s city');
+select test.expect($$insert into public.watch_rank_checks (run_id, client_id, keyword_id, market_id, checked_on, organic, source) values ('00000000-0000-0000-0000-0000000007ea', '00000000-0000-0000-0000-0000000007c1', '00000000-0000-0000-0000-0000000007b9', '00000000-0000-0000-0000-0000000007da', (now() at time zone 'America/New_York')::date - 1, 6, 'dataforseo')$$, -2, 'a target''s results cannot be filed under a client');
+select test.expect($$insert into public.watch_volumes (run_id, target_id, market_id, keyword, month, volume, source) values ('00000000-0000-0000-0000-0000000007ea', '00000000-0000-0000-0000-0000000007f1', '00000000-0000-0000-0000-0000000007da', 'roof repair', '2026-10-01', 320, 'dataforseo')$$, 1, 'a tracked business''s search volume is saved');
+select test.expect($$update public.watch_runs set status = 'failed', actual_usd = 0.01, error = 'test: stopped early' where id = '00000000-0000-0000-0000-0000000007ea'$$, 1, 'a round inside Atlas can end as failed, with what it cost');
+select test.expect($$update public.watch_runs set status = 'attached' where id = '00000000-0000-0000-0000-0000000007ea'$$, -2, 'a finished round cannot be changed again');
+-- Counted so far: 4.10 + 15.00 + max(0.01, 30% of 0.50) + 0.10 = 19.35. Without the floor a
+-- $0.70 round would fit (19.21 + 0.70); with it, it doesn't.
+select test.expect($$insert into public.watch_runs (client_ids, pairs, est_usd) values ('{00000000-0000-0000-0000-0000000007c1}', 1, 0.7)$$, -2, 'a "real cost" of a cent still counts 30% of the estimate');
+select test.expect($$insert into public.watch_runs (id, client_ids, pairs, est_usd) values ('00000000-0000-0000-0000-0000000007ec', '{00000000-0000-0000-0000-0000000007c1}', 1, 0.6)$$, 1, 'a round that fits under the cap with the floor is allowed');
+select test.expect('select * from public.watch_targets', 3, 'owner sees the tracked targets');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect('select * from public.watch_targets', 3, 'manager sees the tracked targets');
+select test.expect($$update public.watch_targets set every_days = 7 where id = '00000000-0000-0000-0000-0000000007f2'$$, 1, 'manager changes how often a market is checked');
+select test.expect($$select * from public.watch_rank_checks where target_id is not null$$, 1, 'manager reads tracked results');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect('select * from public.watch_targets', 0, 'developer sees no tracked targets');
+select test.expect($$select * from public.watch_keywords where target_id is not null$$, 0, 'developer reads no tracked keywords');
+select test.expect($$select * from public.watch_rank_checks where target_id is not null$$, 0, 'developer reads no tracked rankings');
+select test.expect($$select * from public.watch_volumes where target_id is not null$$, 0, 'developer reads no tracked search volumes');
+select test.expect($$insert into public.watch_targets (kind, label, domain, niche) values ('business', 'Dev target', 'd.example.com', 'Roofing')$$, -1, 'developer cannot track anything');
+select test.expect($$update public.watch_clients set every_days = 7$$, 0, 'developer cannot change how often a client is checked');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect('select * from public.watch_targets', 0, 'salesperson sees no tracked targets (owner''s choice, 2026-11-28)');
+select test.expect($$insert into public.watch_targets (kind, label, domain, niche) values ('business', 'Sales target', 's.example.com', 'Roofing')$$, -1, 'salesperson cannot track anything');
+select test.expect($$select * from public.watch_rank_checks where target_id is not null$$, 0, 'salesperson reads no tracked rankings');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect('select * from public.watch_targets', 0, 'owner without two-factor sees no tracked targets');
+commit;
+
+begin;
+set local role anon;
+select test.expect('select * from public.watch_targets', -1, 'signed out cannot read tracked targets');
+commit;
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

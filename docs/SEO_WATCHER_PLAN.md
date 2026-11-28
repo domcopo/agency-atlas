@@ -259,7 +259,9 @@ Order can change, e.g. F before C/D if a live "stock market" matters more than t
 7. **Scheduled checks (Phase F):** OK in principle to add one token-checked scheduled route, or prefer "refresh when someone opens it"?
 8. **Phase order:** A → B → C → D → E → F, or bring F (automatic data) earlier?
 
-## Next stages, proposed 2026-11-28 (F → C → D → E), waiting for the owner's OK
+## Next stages, approved 2026-11-28 (F → C → D → E)
+
+Owner answers (2026-11-28): **catch-up on open** (no timer); track **tracked businesses and market watches** too; tracked prospects are **owner/managers only** for now; order **F → C → D → E**, each stage checked with the owner before the next. F is approved to build.
 
 **What changed since the first plan:** "Run audit" (E1, `0035`) already lets Atlas call DataForSEO itself through `src/lib/audit/sources/dataforseo.ts` (approved read-only POST exception, login in Vercel only). The Watcher reuses that module and its allowlist (organic + Maps "live" lookups and search volume are already on it), so in-app rounds need **no new outside service and no new exception**.
 
@@ -298,3 +300,10 @@ One new migration for F (number confirmed at build time; next free is **0041** t
 - D: a monthly report you can review, print and send yourself; upsell only when earned.
 - E: "Review this client" gives cited suggestions you turn into work orders.
 - Each stage: `npm run check` and `npm run test:rls` pass; I click through the demo, and the real screens on a test client after you run the migration.
+
+## Stage F as built (2026-11-28)
+- `0041_watch_schedule.sql` (needs 0027; **not run yet**): `watch_clients.every_days` (7/14/30/91, empty = only on Run), `watch_targets` (kind business/market, label, domain only for business, niche, every_days; owner/managers only, aal2), lists and results belong to a client OR a target (`*_one_owner` checks, guards rewritten), `watch_runs.target_ids/mode/error` + `failed`, one in-app round at a time per thing (15 min), cap counts `max(real, 30% of estimate)`. Break-in tests 7x2.
+- `src/lib/watch/live.ts` (pure): `planLiveRound` (one organic "live" lookup per keyword × city, depth 30, map pack read from the same page; one search-volume lookup per city when due), `liveResults` → the same `atlas-watch-results` file, checked by `parseWatchResults` before saving; schedule math `nextCheckOn` / `isDue` / `pickDue`. Tests: `tests/watch-live.test.ts`.
+- Actions: `runWatchNow` (Run now), `autoWatchRound` (catch-up on open: owner/managers' Home and the Watcher board start at most ONE due round, in `after()`), `setWatchSchedule`, `addWatchTarget`, `setWatchTargetActive`; shared `saveWatchResults`. DataForSEO only through `src/lib/audit/sources/dataforseo.ts` (already approved lookups; no new endpoints).
+- Screens: schedule + Run now card on a client page, "Tracked businesses and markets" on Watched clients, `/growth/watcher/t/[id]` (business: the client view; market: who holds the top 3 per keyword × city), round page shows in-app rounds (refreshes while running). New cities get a map spot from the Census town list.
+- Known limits: a round stops starting lookups at 120 s or at its estimate (unfinished pairs are skipped and listed); if nobody opens Atlas, due checks wait.

@@ -8,7 +8,7 @@ import { GlassCard } from "@/components/cards/GlassCard";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
 import { RoleNotice } from "@/components/shell/RoleNotice";
 import { shortDate } from "@/components/watcher/Board";
-import { AttachWatchResultsForm } from "@/components/watcher/Forms";
+import { AttachWatchResultsForm, RefreshWhileRunning } from "@/components/watcher/Forms";
 import { getMember, getWatch, usesDatabase } from "@/lib/data-source";
 import { isLead } from "@/lib/roles";
 import { buildWatchPrompt } from "@/lib/watch/rounds";
@@ -37,20 +37,40 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
     })),
   });
 
+  const tracked = watch.targets.filter((t) => run.targetIds.includes(t.id));
+  const names = [...clients.map((c) => c.name), ...tracked.map((t) => t.label)];
+  const inApp = run.mode !== "prompt";
+  // A round inside Atlas finishes in about two minutes; after 10 it has stopped (its estimate stays counted).
+  const stopped = inApp && run.status === "planned" && Date.parse(run.createdAt) < Date.parse(new Date().toISOString()) - 10 * 60_000;
+  const running = inApp && run.status === "planned" && !stopped;
+  const target = tracked[0];
+  const backHref = target ? `/growth/watcher/t/${target.id}` : clients.length === 1 ? `/growth/watcher/c/${clients[0]!.slug}` : "/growth/watcher";
+
   return (
     <>
-      <PageHeader title="Round of checks" subtitle={`${shortDate(run.createdAt.slice(0, 10))} · ${clients.map((c) => c.name).join(", ")}`} backHref="/growth/watcher" backLabel="SEO Watcher" />
+      <PageHeader title="Round of checks" subtitle={`${shortDate(run.createdAt.slice(0, 10))} · ${names.join(", ")}`} backHref={backHref} backLabel={backHref === "/growth/watcher" ? "SEO Watcher" : "Back"} />
+      <RefreshWhileRunning running={running} />
       <div className="mx-auto max-w-3xl">
         <GlassCard className="space-y-1 text-sm">
           <p>
-            {run.pairs} checks{run.volumes ? " + search volumes" : ""} · <span className="text-muted">estimate</span> ${run.estUsd.toFixed(2)} (set aside under the cap)
+            {run.pairs} checks{run.volumes ? " + search volumes" : ""} · <span className="text-muted">{inApp ? "at most" : "estimate"}</span> ${run.estUsd.toFixed(2)} (set aside under the cap)
+            {run.mode === "auto" ? <span className="text-muted"> · started on schedule</span> : null}
           </p>
-          <p className={run.status === "attached" ? "text-lime" : "text-amber"}>
-            {run.status === "attached" ? `Results attached: ${run.checksSaved ?? 0} rank checks saved${run.actualUsd !== null ? `, real cost $${run.actualUsd.toFixed(2)}` : ""}.` : "Waiting for results."}
+          <p className={run.status === "attached" ? "text-lime" : run.status === "failed" ? "text-rose" : "text-amber"}>
+            {run.status === "attached"
+              ? `Done: ${run.checksSaved ?? 0} rank checks saved${run.actualUsd !== null ? `, real cost $${run.actualUsd.toFixed(2)}` : ""}.`
+              : run.status === "failed"
+                ? `Didn't finish${run.actualUsd ? ` (cost $${run.actualUsd.toFixed(2)})` : ""}. Nothing half-saved is shown.`
+                : running
+                  ? "Running inside Atlas: looking up Google for each keyword in each city. This page updates by itself (a minute or two)."
+                  : stopped
+                    ? "This round stopped before it finished. Try Run now again later."
+                    : "Waiting for results."}
           </p>
+          {run.error && <p className="text-xs text-muted">{run.error}</p>}
         </GlassCard>
 
-        {run.status === "planned" && (
+        {run.status === "planned" && !inApp && (
           <>
             <SectionTitle>1 · Run it in Claude Code</SectionTitle>
             <GlassCard className="space-y-2">

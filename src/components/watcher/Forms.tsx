@@ -5,18 +5,22 @@
 // anything anywhere; the round prompt is copy-only.
 
 import Link from "next/link";
-import { useActionState, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useMemo, useState } from "react";
 import {
   addWatchCompetitor,
   addWatchKeyword,
   addWatchMarket,
+  addWatchTarget,
   attachWatchResults,
   importWatchFromAudit,
+  runWatchNow,
   saveWatchSettings,
   startWatchRound,
   watchClient,
   type WatchFormState,
 } from "@/app/actions";
+import { EVERY_DAYS, EVERY_LABEL } from "@/lib/watch/live";
 import { US_STATES } from "@/lib/watch/lists";
 import { roundEstimate } from "@/lib/watch/rounds";
 
@@ -29,12 +33,32 @@ function Status({ state }: { state: WatchFormState }) {
   return null;
 }
 
-/** Start (or resume) watching one client: website + what they do. */
-export function WatchClientForm({ clientId, domain, niche, submitLabel }: { clientId: string; domain?: string; niche?: string; submitLabel: string }) {
+/** "How often" choices (0041); empty = only when someone taps Run. */
+export function EverySelect({ value, name = "everyDays", className = field }: { value: number | null; name?: string; className?: string }) {
+  return (
+    <select name={name} defaultValue={value === null ? "" : String(value)} className={className}>
+      {EVERY_DAYS.map((d) => (
+        <option key={d} value={d}>
+          {EVERY_LABEL[d]}
+        </option>
+      ))}
+      <option value="">Only when someone taps Run</option>
+    </select>
+  );
+}
+
+/** Start (or resume) watching one client: website + what they do (+ how often, once 0041 is run). */
+export function WatchClientForm({ clientId, domain, niche, submitLabel, everyDays }: { clientId: string; domain?: string; niche?: string; submitLabel: string; everyDays?: number | null }) {
   const [state, action, pending] = useActionState(watchClient, undefined);
   return (
     <form action={action} className="space-y-2">
       <input type="hidden" name="clientId" value={clientId} />
+      {everyDays !== undefined && (
+        <label className="block text-xs text-muted">
+          How often to check
+          <EverySelect value={everyDays} />
+        </label>
+      )}
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="block text-xs text-muted">
           Website
@@ -278,4 +302,78 @@ export function AttachWatchResultsForm({ runId }: { runId: string }) {
       <Status state={state} />
     </form>
   );
+}
+
+/** Run a round now inside Atlas (DataForSEO, within the monthly cap). Opens the round's page. */
+export function RunNowForm({ id, estimateUsd, disabled }: { id: string; estimateUsd: number; disabled?: boolean }) {
+  const [state, action, pending] = useActionState(runWatchNow, undefined);
+  return (
+    <form action={action} className="space-y-1">
+      <input type="hidden" name="id" value={id} />
+      <button type="submit" disabled={pending || disabled} className={button}>
+        {pending ? "Starting…" : `Run now (up to $${estimateUsd.toFixed(2)})`}
+      </button>
+      <Status state={state} />
+    </form>
+  );
+}
+
+/** Track something that isn't our client: a business's website, or a market (keywords in cities). */
+export function AddTargetForm() {
+  const [state, action, pending] = useActionState(addWatchTarget, undefined);
+  const [kind, setKind] = useState<"business" | "market">("business");
+  return (
+    <form action={action} className="space-y-2">
+      <fieldset className="flex flex-wrap gap-2">
+        <legend className="sr-only">What to track</legend>
+        {(
+          [
+            ["business", "A business (prospect or competitor)"],
+            ["market", "A market (keywords in cities, no website)"],
+          ] as const
+        ).map(([k, label]) => (
+          <label key={k} className={`pressable flex min-h-11 items-center gap-2 rounded-xl border px-3 text-sm ${kind === k ? "border-violet/60 bg-violet/15" : "border-line text-muted"}`}>
+            <input type="radio" name="kind" value={k} checked={kind === k} onChange={() => setKind(k)} className="accent-violet" />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="block text-xs text-muted">
+          Short name (only we see it)
+          <input name="label" required minLength={2} maxLength={60} placeholder={kind === "market" ? "e.g. Roofing, Akron area" : "e.g. Rival roofer, Akron"} className={field} />
+        </label>
+        {kind === "business" && (
+          <label className="block text-xs text-muted">
+            Website
+            <input name="domain" required placeholder="example.com" autoComplete="off" className={field} />
+          </label>
+        )}
+        <label className="block text-xs text-muted">
+          What kind of business
+          <input name="niche" required maxLength={60} placeholder="e.g. Roofing" className={field} />
+        </label>
+        <label className="block text-xs text-muted">
+          How often to check
+          <EverySelect value={30} />
+        </label>
+      </div>
+      <p className="text-[11px] text-faint">Nobody is contacted. Atlas only looks at public Google results. No phone numbers, emails or names of people.</p>
+      <button type="submit" disabled={pending} className={button}>
+        {pending ? "Adding…" : "Start tracking"}
+      </button>
+      <Status state={state} />
+    </form>
+  );
+}
+
+/** Refreshes the page every few seconds while a round runs inside Atlas. */
+export function RefreshWhileRunning({ running }: { running: boolean }) {
+  const router = useRouter();
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => router.refresh(), 4000);
+    return () => clearInterval(t);
+  }, [running, router]);
+  return null;
 }
