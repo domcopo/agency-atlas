@@ -1,8 +1,8 @@
 // Semrush whole-site summaries (Phase B, approved 2026-11-28): how Semrush's CSV answers are
 // read (untrusted), and that nothing is sent for a bad website. Synthetic data only.
 
-import { describe, expect, it } from "vitest";
-import { domainRank, isSemrushConfigured, readDomainRank, SEMRUSH_RULES, SemrushError } from "@/lib/audit/sources/semrush";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { domainRank, isSemrushConfigured, readDomainRank, SEMRUSH_RULES, SemrushError, semrushKeyStatus } from "@/lib/audit/sources/semrush";
 
 describe("Semrush answers", () => {
   it("reads keywords, visits and value from the CSV row", () => {
@@ -34,5 +34,20 @@ describe("Semrush module refuses before sending anything", () => {
     const sites = SEMRUSH_RULES.maxUnitsPerRun / SEMRUSH_RULES.unitsPerSite;
     expect(sites).toBeGreaterThanOrEqual(6);
     expect(sites).toBeLessThanOrEqual(20);
+  });
+});
+
+describe("Semrush key status (fake values only)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("missing, unreadable (a label or quotes pasted in) or ok; never the key itself", () => {
+    vi.stubEnv("SEMRUSH_API_KEY", "");
+    expect(semrushKeyStatus()).toBe("missing");
+    vi.stubEnv("SEMRUSH_API_KEY", "key: 0123456789abcdef");
+    expect(semrushKeyStatus()).toBe("unreadable");
+    vi.stubEnv("SEMRUSH_API_KEY", '"0123456789abcdef0123456789abcdef"');
+    expect(semrushKeyStatus()).toBe("unreadable");
+    vi.stubEnv("SEMRUSH_API_KEY", " 0123456789abcdef0123456789abcdef \n");
+    expect(semrushKeyStatus()).toBe("ok");
+    expect(isSemrushConfigured()).toBe(true);
   });
 });

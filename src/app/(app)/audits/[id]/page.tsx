@@ -16,6 +16,7 @@ import { planSeoRun } from "@/lib/audit/run";
 import { isDataForSeoConfigured } from "@/lib/audit/sources/dataforseo";
 import { heatPendingOf } from "@/lib/audit/leadsnap";
 import { isLeadSnapConfigured } from "@/lib/audit/sources/leadsnap";
+import { semrushKeyStatus } from "@/lib/audit/sources/semrush";
 import { CopyButton } from "@/components/cards/CopyButton";
 import { Pill } from "@/components/labels/labels";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
@@ -45,6 +46,16 @@ export default async function SavedAuditPage({ params }: { params: Promise<{ id:
   const i = audit.intake;
   const heatPending = audit.hasResults && isLeadSnapConfigured() && !!heatPendingOf(await getAuditResultsBlock(audit.id));
   const heatOn = !!i?.modules.leadsnap && audit.sections.includes("heatmap") && isLeadSnapConfigured();
+  // Semrush: say plainly when it's on for this audit but can't run (never shows the key).
+  const semrushStatus = i?.modules.semrush ? semrushKeyStatus() : null;
+  const semrushNote =
+    semrushStatus === "ok"
+      ? "Also looks up each website in Semrush (whole-site keywords and visits, about 60 Semrush API units)."
+      : semrushStatus === "missing"
+        ? "Semrush is on for this audit, but SEMRUSH_API_KEY isn't set on the server, so it's skipped."
+        : semrushStatus === "unreadable"
+          ? "Semrush is on for this audit, but the key on the server doesn't look like a Semrush API key (letters and numbers only), so it's skipped. Paste just the key in Vercel and redeploy."
+          : null;
   const prompt = i ? buildAuditPrompt(i, audit.sections, { agencyName: settings.agency.agencyName, plans: settings.agency.plans, perAuditUsd: settings.caps.perAuditUsd }) : "";
   const pages = deckPages(audit.sections).length;
   const extras = AUDIT_SECTIONS.filter((s) => s.kind === "prompt" && audit.sections.includes(s.id));
@@ -141,7 +152,7 @@ export default async function SavedAuditPage({ params }: { params: Promise<{ id:
               placeIssues={unknownPlaces(i.state, [i.hqTown, ...i.cities])}
               hasResults={audit.hasResults}
               retrieved={audit.dataRetrieved}
-              run={<RunAudit id={audit.id} {...runCard} estimateUsd={planSeoRun(i, audit.sections).estimateUsd} hasResults={audit.hasResults} heatMap={heatOn} heatPending={heatPending} compact />}
+              run={<RunAudit id={audit.id} {...runCard} estimateUsd={planSeoRun(i, audit.sections).estimateUsd} hasResults={audit.hasResults} heatMap={heatOn} heatPending={heatPending} semrushNote={semrushNote} compact />}
               advanced={
                 <>
               <div className="glass rounded-3xl p-4">

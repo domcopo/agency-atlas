@@ -30,11 +30,13 @@ export interface RunAuditProps {
   heatMap?: boolean;
   /** true = the last run ended before LeadSnap finished: show "Get heat map". */
   heatPending?: boolean;
+  /** A line about Semrush for this audit (it runs, or why it can't), or null. */
+  semrushNote?: string | null;
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-export function RunAudit({ id, configured, ready, estimateUsd, capsLine, run, hasResults, compact = false, heatMap = false, heatPending = false }: RunAuditProps) {
+export function RunAudit({ id, configured, ready, estimateUsd, capsLine, run, hasResults, compact = false, heatMap = false, heatPending = false, semrushNote = null }: RunAuditProps) {
   const [state, action, pending] = useActionState(startAuditRun, undefined);
   const router = useRouter();
   const running = (run?.status === "running" && !run.stale) || (pending && !state);
@@ -75,6 +77,7 @@ export function RunAudit({ id, configured, ready, estimateUsd, capsLine, run, ha
             Costs up to <span className="font-semibold">{usd(estimateUsd)}</span> of DataForSEO (usually less), plus a few cents of AI for the notes.
             {capsLine ? <span className="text-muted"> {capsLine}</span> : null}
           </p>
+          {semrushNote && <p className="text-[11px] text-faint">{semrushNote}</p>}
           {heatMap && (
             <p className="text-[11px] text-faint">Also makes one LeadSnap heat map ({LEADSNAP_POINTS} points, uses LeadSnap credits). One made for the same listing and search in the last 7 days is reused instead.</p>
           )}

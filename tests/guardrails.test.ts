@@ -1307,12 +1307,16 @@ describe("Semrush read-only (approved 2026-11-28, Phase B)", () => {
     expect(sr).not.toMatch(/console\.(log|warn|error)/);
     expect(sr).not.toMatch(/export\s+(const|function)\s+key\b/);
     expect(sr.match(/\bkey\(\)/g)?.length).toBe(3); // defined, isSemrushConfigured, call
+    // The status helper says only ok / missing / unreadable, never the key.
+    expect(sr.slice(sr.indexOf("export function semrushKeyStatus"), sr.indexOf("export function semrushKeyStatus") + 300)).not.toMatch(/return\s+(k|process)/);
     expect(sr).not.toMatch(/url\.(href|toString)|String\(url\)|\$\{url\}/);
   });
 
   it("only the audit run uses the module, with a unit cap", () => {
     const users = contents.filter(({ text }) => /sources\/semrush"/.test(text)).map(({ file }) => file).sort();
-    expect(users).toEqual(["src/app/actions.ts"]);
+    expect(users).toEqual(["src/app/(app)/audits/[id]/page.tsx", "src/app/actions.ts"]);
+    // The audit page only asks whether the key is usable, never calls Semrush.
+    expect(readFileSync(join(ROOT, "src/app/(app)/audits/[id]/page.tsx"), "utf8")).toMatch(/import \{ semrushKeyStatus \} from "@\/lib\/audit\/sources\/semrush";/);
     expect(sr).toMatch(/maxUnitsPerRun: \d+/);
     expect(readFileSync(join(ROOT, "src/lib/audit/words.ts"), "utf8")).not.toMatch(/semrush\.ts|sources\/semrush/i);
   });

@@ -32,15 +32,27 @@ export class SemrushError extends Error {
   }
 }
 
+const KEY_SHAPE = /^[A-Za-z0-9_-]{10,200}$/;
+
 function key(): string | null {
   const k = process.env.SEMRUSH_API_KEY?.trim();
-  if (!k || k.length < 10 || k.length > 200 || /[^A-Za-z0-9]/.test(k)) return null;
+  if (!k || !KEY_SHAPE.test(k)) return null;
   return k;
 }
 
 /** true when the Semrush key is set on the server (never says what it is). */
 export function isSemrushConfigured(): boolean {
   return key() !== null;
+}
+
+/**
+ * Whether the key is usable, for the audit page's note (never says what it is): "missing" =
+ * not set; "unreadable" = set but not shaped like a Semrush API key (e.g. pasted with a label
+ * or quotes), so Atlas won't send it.
+ */
+export function semrushKeyStatus(): "ok" | "missing" | "unreadable" {
+  if (!process.env.SEMRUSH_API_KEY?.trim()) return "missing";
+  return isSemrushConfigured() ? "ok" : "unreadable";
 }
 
 const DOMAIN = /^(?=.{3,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
