@@ -2,6 +2,16 @@
 
 Status: **E1 approved and built 2026-11-25** on branch `audit-results` (with Attach results B1). `0035` written, not run. Needs the DataForSEO login in Vercel before it can run. Owner answers (2026-11-25): the **app pulls the data and the AI only writes the words**; **owner, managers and salespeople** can run (within the caps); sources **DataForSEO, LeadSnap and sometimes Semrush**, with room for more add-ons later. This is "Phase E" of `docs/AUDIT_BUILDER_PLAN.md`; it builds on Attach results (`docs/AUDIT_RESULTS_PLAN.md`, B1), which stays as the backup (copy the prompt, paste the reply).
 
+## 2026-11-28: aligned with the owner's audit playbook (Phase A) and Semrush (Phase B)
+
+The owner's playbook (their Claude Project instructions) is saved, Git-ignored, at `docs/seo-audit-reference/SEO_AUDIT_SKILL_INSTRUCTIONS.md` (it names real clients). What changed in Atlas:
+
+- **Area share of searches that name no town** ("we buy houses", "… near me", seller situations): US searches × the area's share of the US population (Census Vintage 2024 county estimates, counties whose centre is within the radius; `src/lib/audit/us-county-pop.json`, built by `scripts/build-us-county-pop.py`). Used only where it is above Google's own home-town figure; pages label it "approx." with the population and county count. One extra DataForSEO lookup (`volume:us`).
+- **Home buyers** (`src/lib/audit/home-buyer.ts`): visits → leads 4%; the form suggests $20,000 per deal and 0.5% of visits becoming deals (assumptions until confirmed).
+- **Page 1** in playbook order: local searches → addressable organic clicks (45%, a model) → search visits today → potential visits. Scenarios now grow **on top of today's visits** (column "Extra demand won").
+- **Page 7**: months 3/6/9/12 per scenario. **Page 8**: one-time setup hours from what the audit found (`SETUP_HOURS` in `compute.ts`) and each plan's 12-month total.
+- **Semrush (Phase B)**: `src/lib/audit/sources/semrush.ts` is the only Semrush code: one read-only report (`domain_rank`, US), GET only, 10 units a site, at most 200 units a run, key never logged (guardrail tests). Runs as the step "Semrush (whole site)" when the audit's Semrush switch is on and `SEMRUSH_API_KEY` is set; shown beside DataForSEO, never merged. The audit page says whether it will run or why not.
+
 ## How it works for a rep (phone or computer)
 1. Build and save the audit (as today), SEO or Google Ads.
 2. On the saved audit: **Run audit**. Atlas shows the cost first: "About $0.80 (worst case $1.40). You have $8.60 of $10 left this week. Sources: DataForSEO, LeadSnap." → **Run**.
