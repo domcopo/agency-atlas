@@ -14,7 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { autoPublishOwnerSummary, autoRefreshLeads, autoSyncGhl, recordHealthSnapshot } from "@/app/actions";
+import { autoPublishOwnerSummary, autoRefreshLeads, autoSyncGhl, autoWatchRound, recordHealthSnapshot } from "@/app/actions";
 import { TodayPlan } from "@/components/sales/TodayPlan";
 import { WalkInsToday } from "@/components/scout/WalkInsToday";
 import { isLead } from "@/lib/roles";
@@ -195,6 +195,8 @@ export default async function MissionControlPage() {
       .then(() => autoPublishOwnerSummary())
       .catch(() => undefined),
     me && isLead(me.role) ? autoRefreshLeads().catch(() => undefined) : undefined,
+    // SEO Watcher catch-up (0041): one due check, in the background, inside the monthly cap.
+    me && isLead(me.role) ? autoWatchRound().catch(() => undefined) : undefined,
   ]);
   // Independent reads run at the same time (each is also shared within this request).
   const [data, summary, coach, ai, briefing, ghl, ops, contacts, team, detections, atlasQuestions] = await Promise.all([

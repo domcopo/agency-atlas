@@ -5,6 +5,7 @@
 import { Activity, ListChecks, Play } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { autoWatchRound } from "@/app/actions";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
 import { RoleNotice } from "@/components/shell/RoleNotice";
@@ -13,6 +14,7 @@ import { RoomLine, WATCH_BASE } from "@/components/watcher/Bits";
 import { getMember, getWatch, usesDatabase, type WatchLive } from "@/lib/data-source";
 import { isLead } from "@/lib/roles";
 import { roomNotice, WATCH_RULES } from "@/lib/watch/compute";
+import { everyLabel } from "@/lib/watch/live";
 import { buildBoard } from "@/lib/watch/view";
 
 export const metadata: Metadata = { title: "SEO Watcher" };
@@ -20,6 +22,8 @@ export const metadata: Metadata = { title: "SEO Watcher" };
 export default async function WatcherPage() {
   const me = usesDatabase() ? await getMember() : null;
   if (usesDatabase() && !isLead(me?.role) && me?.role !== "developer") return <RoleNotice title="SEO Watcher" />;
+  // Catch-up on open (0041): a due check starts in the background, one at a time, inside the cap.
+  if (usesDatabase() && isLead(me?.role)) await autoWatchRound().catch(() => undefined);
   const watch = usesDatabase() ? await getWatch() : null;
   const header = (
     <PageHeader
@@ -138,6 +142,25 @@ function RoomAndRounds({ watch }: { watch: WatchLive }) {
           <p className="text-[11px] text-faint">{watch.isOwner ? "You can raise the cap or limits on Watched clients." : "Only the owner can raise the cap or limits."}</p>
         )}
       </div>
+      {watch.targets.some((t) => t.active) && (
+        <>
+          <SectionTitle>Tracked</SectionTitle>
+          <ul className="glass divide-y divide-line rounded-3xl px-3.5 lg:px-5">
+            {watch.targets
+              .filter((t) => t.active)
+              .map((t) => (
+                <li key={t.id}>
+                  <Link href={`/growth/watcher/t/${t.id}`} className="pressable flex min-h-11 items-center justify-between gap-2 py-2 text-sm">
+                    <span className="min-w-0 truncate">{t.label}</span>
+                    <span className="shrink-0 text-[11px] text-muted">
+                      {t.kind === "market" ? "market" : "business"} · {everyLabel(t.everyDays).toLowerCase()}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+          </ul>
+        </>
+      )}
       {watch.runs.length > 0 && (
         <>
           <SectionTitle>Recent rounds</SectionTitle>
@@ -146,10 +169,16 @@ function RoomAndRounds({ watch }: { watch: WatchLive }) {
               <li key={r.id}>
                 <Link href={`/growth/watcher/rounds/${r.id}`} className="pressable flex min-h-11 items-center justify-between gap-2 py-2 text-sm">
                   <span>
-                    {shortDate(r.createdAt.slice(0, 10))} · {r.pairs} checks
+                    {shortDate(r.createdAt.slice(0, 10))} · {r.pairs} checks{r.mode === "auto" ? " · scheduled" : ""}
                   </span>
-                  <span className={r.status === "attached" ? "text-xs text-lime" : "text-xs text-amber"}>
-                    {r.status === "attached" ? `$${(r.actualUsd ?? r.estUsd).toFixed(2)} · done` : `est. $${r.estUsd.toFixed(2)} · waiting for results`}
+                  <span className={r.status === "attached" ? "text-xs text-lime" : r.status === "failed" ? "text-xs text-rose" : "text-xs text-amber"}>
+                    {r.status === "attached"
+                      ? `$${(r.actualUsd ?? r.estUsd).toFixed(2)} · done`
+                      : r.status === "failed"
+                        ? `$${(r.actualUsd ?? 0).toFixed(2)} · didn't finish`
+                        : r.mode === "prompt"
+                          ? `est. $${r.estUsd.toFixed(2)} · waiting for results`
+                          : "running…"}
                   </span>
                 </Link>
               </li>

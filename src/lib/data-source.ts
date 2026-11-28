@@ -3034,8 +3034,13 @@ export const WATCH_SETUP = "The SEO Watcher needs one setup step first (0027 SQL
 export interface WatchListKeyword { id: string; clientId: string; keyword: string; money: boolean; active: boolean }
 export interface WatchListMarket { id: string; clientId: string; city: string; state: string; lat: number | null; lng: number | null; locationCode: number | null; active: boolean }
 export interface WatchListCompetitor { id: string; clientId: string; domain: string; source: string; active: boolean }
-export interface WatchedClient { id: string; slug: string; name: string; domain: string; niche: string; active: boolean; startedOn: string; services: string[] }
-export interface WatchRun { id: string; clientIds: string[]; pairs: number; volumes: boolean; estUsd: number; actualUsd: number | null; status: "planned" | "attached"; checksSaved: number | null; createdAt: string; attachedAt: string | null }
+export interface WatchedClient { id: string; slug: string; name: string; domain: string; niche: string; active: boolean; startedOn: string; services: string[]; everyDays: number | null }
+/** Something we track that isn't our client (0041, owner/managers only). */
+export interface WatchTarget { id: string; kind: "business" | "market"; label: string; domain: string | null; niche: string; active: boolean; everyDays: number | null; addedAt: string }
+export interface WatchRun {
+  id: string; clientIds: string[]; targetIds: string[]; pairs: number; volumes: boolean; estUsd: number; actualUsd: number | null;
+  status: "planned" | "attached" | "failed"; mode: "prompt" | "app" | "auto"; error: string | null; checksSaved: number | null; createdAt: string; attachedAt: string | null;
+}
 export interface WatchSettings { capUsd: number; keywordsPerClient: number; marketsPerClient: number; competitorsPerClient: number }
 
 export interface WatchLive {
@@ -3046,11 +3051,22 @@ export interface WatchLive {
   canEdit: boolean;
   isOwner: boolean;
   clients: WatchedClient[];
+  /** 0041 has been run (schedules, tracked targets, rounds inside Atlas). */
+  scheduled: boolean;
+  /** Tracked businesses and market watches (owner/managers only). */
+  targets: WatchTarget[];
+  /** keywords/markets/competitors below: `clientId` is the watched client's OR the target's id. */
   keywords: WatchListKeyword[];
   markets: WatchListMarket[];
   competitors: WatchListCompetitor[];
   /** For the math in src/lib/watch/ (active watched clients and active list entries only). */
   data: WatchData;
+  /** The same math input for the active tracked targets (never mixed into the client board). */
+  tracked: WatchData;
+  /** Latest rank check date per watched client or target (YYYY-MM-DD). */
+  lastChecked: Record<string, string>;
+  /** Latest search-volume month per watched client or target (YYYY-MM). */
+  lastVolumeMonth: Record<string, string>;
   /** Owner/managers only (developers never see costs). */
   settings: WatchSettings | null;
   runs: WatchRun[];
@@ -3061,8 +3077,10 @@ export interface WatchLive {
 }
 
 const WATCH_EMPTY: WatchLive = {
-  ready: false, role: "", canEdit: false, isOwner: false, clients: [], keywords: [], markets: [], competitors: [],
+  ready: false, role: "", canEdit: false, isOwner: false, clients: [], scheduled: false, targets: [], keywords: [], markets: [], competitors: [],
   data: { clients: [], markets: [], keywords: [], checks: [], volumes: [], competitors: [] },
+  tracked: { clients: [], markets: [], keywords: [], checks: [], volumes: [], competitors: [] },
+  lastChecked: {}, lastVolumeMonth: {},
   settings: null, runs: [], spentThisMonthUsd: 0, latestVolumeMonth: null,
 };
 
@@ -3081,20 +3099,27 @@ export const getWatch = cache(async (): Promise<WatchLive> => {
   const me = await getMember();
   if (!me || (!isLead(me.role) && me.role !== "developer")) return WATCH_EMPTY;
   const db = await createDatabaseClient();
-  const names = await db.from("watch_client_names").select("client_id, slug, name, start_date, services, domain, niche, active").order("name").limit(200);
+  // 0041 adds every_days / target_id / mode; before it's run, read the 0027 columns only.
+  const nameCols: string = "client_id, slug, name, start_date, services, domain, niche, active";
+  const nameColsNew: string = `${nameCols}, every_days`;
+  let names = await db.from("watch_client_names").select(nameColsNew).order("name").limit(200);
+  const scheduled = !names.error;
+  if (names.error) names = await db.from("watch_client_names").select(nameCols).order("name").limit(200);
   if (names.error) return { ...WATCH_EMPTY, role: me.role }; // before 0027
   const lead = isLead(me.role);
-  const [kw, mk, cp, checks, vols, settings, runs] = await Promise.all([
+  const owner = scheduled ? "client_id, target_id" : "client_id";
+  const cols = (rest: string): string => `id, ${owner}, ${rest}`;
+  const [kw, mk, cp, checks, vols, settings, runs, targets] = await Promise.all([
     // Paged (src/lib/paging.ts): Supabase sends at most 1,000 rows a request, so a single read
     // sorted oldest first would silently drop the NEWEST rankings once a few rounds are in.
-    readAllRows((from, to, withCount) => db.from("watch_keywords").select("id, client_id, keyword, money, active", { count: withCount ? "exact" : undefined }).order("created_at").order("id").range(from, to), 5000),
-    db.from("watch_markets").select("id, client_id, city, state, lat, lng, location_code, active").order("created_at").limit(1000),
-    db.from("watch_competitors").select("id, client_id, domain, source, active").order("created_at").limit(1000),
+    readAllRows((from, to, withCount) => db.from("watch_keywords").select(cols("keyword, money, active"), { count: withCount ? "exact" : undefined }).order("created_at").order("id").range(from, to), 5000),
+    db.from("watch_markets").select(cols("city, state, lat, lng, location_code, active")).order("created_at").limit(1000),
+    db.from("watch_competitors").select(cols("domain, source, active")).order("created_at").limit(1000),
     readAllRows(
       (from, to, withCount) =>
         db
           .from("watch_rank_checks")
-          .select("client_id, keyword_id, market_id, checked_on, organic, pack, others, source", { count: withCount ? "exact" : undefined })
+          .select("keyword_id, market_id, checked_on, organic, pack, others, source", { count: withCount ? "exact" : undefined })
           .gte("checked_on", new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 10))
           .order("checked_on")
           .order("id")
@@ -3113,9 +3138,18 @@ export const getWatch = cache(async (): Promise<WatchLive> => {
       50000,
     ),
     lead ? db.from("watch_settings").select("monthly_usd, keywords_per_client, markets_per_client, competitors_per_client").maybeSingle() : Promise.resolve({ data: null }),
-    lead ? db.from("watch_runs").select("id, client_ids, pairs, volumes, est_usd, actual_usd, status, checks_saved, created_at, attached_at").order("created_at", { ascending: false }).limit(100) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    lead
+      ? db
+          .from("watch_runs")
+          .select(`id, client_ids, pairs, volumes, est_usd, actual_usd, status, checks_saved, created_at, attached_at${scheduled ? ", target_ids, mode, error" : ""}`)
+          .order("created_at", { ascending: false })
+          .limit(100)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    lead && scheduled ? db.from("watch_targets").select("id, kind, label, domain, niche, every_days, active, added_at").order("added_at").limit(200) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
   ]);
-  const clients: WatchedClient[] = (names.data ?? []).map((r) => ({
+  const days = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  const ownerId = (r: Record<string, unknown>) => ((r.client_id as string | null) ?? (r.target_id as string | null) ?? "") as string;
+  const clients: WatchedClient[] = ((names.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
     id: r.client_id as string,
     slug: r.slug as string,
     name: r.name as string,
@@ -3124,53 +3158,88 @@ export const getWatch = cache(async (): Promise<WatchLive> => {
     active: Boolean(r.active),
     startedOn: String(r.start_date ?? ""),
     services: (r.services as string[] | null) ?? [],
+    everyDays: days(r.every_days),
   }));
-  const keywords: WatchListKeyword[] = (kw.data ?? []).map((r) => ({ id: r.id as string, clientId: r.client_id as string, keyword: r.keyword as string, money: Boolean(r.money), active: Boolean(r.active) }));
-  const markets: WatchListMarket[] = (mk.data ?? []).map((r) => ({
-    id: r.id as string, clientId: r.client_id as string, city: r.city as string, state: r.state as string,
+  const targetRows: WatchTarget[] = ((targets.data ?? []) as Record<string, unknown>[]).map((r) => ({
+    id: r.id as string,
+    kind: r.kind === "market" ? "market" : "business",
+    label: r.label as string,
+    domain: (r.domain as string | null) ?? null,
+    niche: r.niche as string,
+    active: Boolean(r.active),
+    everyDays: days(r.every_days),
+    addedAt: String(r.added_at ?? ""),
+  }));
+  const keywords: WatchListKeyword[] = ((kw.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({ id: r.id as string, clientId: ownerId(r), keyword: r.keyword as string, money: Boolean(r.money), active: Boolean(r.active) }));
+  const markets: WatchListMarket[] = ((mk.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
+    id: r.id as string, clientId: ownerId(r), city: r.city as string, state: r.state as string,
     lat: r.lat === null ? null : Number(r.lat), lng: r.lng === null ? null : Number(r.lng),
     locationCode: r.location_code === null ? null : Number(r.location_code), active: Boolean(r.active),
   }));
-  const competitors: WatchListCompetitor[] = (cp.data ?? []).map((r) => ({ id: r.id as string, clientId: r.client_id as string, domain: r.domain as string, source: r.source as string, active: Boolean(r.active) }));
+  const competitors: WatchListCompetitor[] = ((cp.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({ id: r.id as string, clientId: ownerId(r), domain: r.domain as string, source: r.source as string, active: Boolean(r.active) }));
 
-  const live = new Set(clients.filter((c) => c.active).map((c) => c.id));
-  const kwActive = keywords.filter((k) => k.active && live.has(k.clientId));
-  const mkActive = markets.filter((m) => m.active && live.has(m.clientId));
-  const kwIds = new Set(kwActive.map((k) => k.id));
-  const mkIds = new Set(mkActive.map((m) => m.id));
-  const kwText = new Set(kwActive.map((k) => `${k.clientId}|${k.keyword}`));
-  const mkClient = new Map(mkActive.map((m) => [m.id, m.clientId]));
   const asOthers = (v: unknown) =>
     Array.isArray(v) ? v.flatMap((o) => (o && typeof o === "object" && typeof (o as { domain?: unknown }).domain === "string" && Number.isInteger((o as { position?: unknown }).position) ? [{ domain: (o as { domain: string }).domain, position: (o as { position: number }).position }] : [])) : [];
-  const data: WatchData = {
-    clients: clients.filter((c) => c.active).map((c): WatchClient => ({
-      id: c.id, name: c.name, domain: c.domain, niche: c.niche, services: c.services, nextServices: [],
-      startedOn: c.startedOn, health: "good", openComplaint: false, lastMood: null, lastUpsellSentOn: null,
-    })),
-    markets: mkActive.map((m): WatchMarket => ({ id: m.id, clientId: m.clientId, city: m.city, state: m.state, lat: m.lat ?? 0, lng: m.lng ?? 0 })),
-    keywords: kwActive.map((k) => ({ id: k.id, clientId: k.clientId, keyword: k.keyword, money: k.money })),
-    checks: (checks.data ?? []).flatMap((r): RankCheck[] =>
-      kwIds.has(r.keyword_id as string) && mkIds.has(r.market_id as string)
-        ? [{ keywordId: r.keyword_id as string, marketId: r.market_id as string, date: String(r.checked_on), organic: r.organic === null ? null : Number(r.organic), pack: r.pack === null ? null : Number(r.pack), others: asOthers(r.others), source: r.source === "audit" ? "audit" : "dataforseo" }]
-        : [],
-    ),
-    volumes: (vols.data ?? []).flatMap((r): VolumeMonth[] => {
-      const client = mkClient.get(r.market_id as string);
-      return client && kwText.has(`${client}|${r.keyword as string}`)
-        ? [{ keyword: r.keyword as string, marketId: r.market_id as string, month: String(r.month).slice(0, 7), volume: r.volume === null ? null : Number(r.volume), source: r.source === "audit" ? "audit" : "dataforseo" }]
-        : [];
-    }),
-    competitors: competitors.filter((c) => c.active && live.has(c.clientId)).map((c) => ({ clientId: c.clientId, domain: c.domain })),
+  const kwOwner = new Map(keywords.map((k) => [k.id, k.clientId]));
+  const mkOwner = new Map(markets.map((m) => [m.id, m.clientId]));
+  const lastChecked: Record<string, string> = {};
+  for (const r of checks.data ?? []) {
+    const o = kwOwner.get(r.keyword_id as string);
+    const d = String(r.checked_on);
+    if (o && !(lastChecked[o] && lastChecked[o] >= d)) lastChecked[o] = d;
+  }
+  const lastVolumeMonth: Record<string, string> = {};
+  for (const r of vols.data ?? []) {
+    const o = mkOwner.get(r.market_id as string);
+    const m = String(r.month).slice(0, 7);
+    if (o && !(lastVolumeMonth[o] && lastVolumeMonth[o] >= m)) lastVolumeMonth[o] = m;
+  }
+  /** The math input for one group of watched things (clients, or tracked targets). */
+  const build = (owners: WatchClient[]): WatchData => {
+    const live = new Set(owners.map((c) => c.id));
+    const kwActive = keywords.filter((k) => k.active && live.has(k.clientId));
+    const mkActive = markets.filter((m) => m.active && live.has(m.clientId));
+    const kwIds = new Set(kwActive.map((k) => k.id));
+    const mkIds = new Set(mkActive.map((m) => m.id));
+    const kwText = new Set(kwActive.map((k) => `${k.clientId}|${k.keyword}`));
+    const mkClient = new Map(mkActive.map((m) => [m.id, m.clientId]));
+    return {
+      clients: owners,
+      markets: mkActive.map((m): WatchMarket => ({ id: m.id, clientId: m.clientId, city: m.city, state: m.state, lat: m.lat ?? 0, lng: m.lng ?? 0 })),
+      keywords: kwActive.map((k) => ({ id: k.id, clientId: k.clientId, keyword: k.keyword, money: k.money })),
+      checks: (checks.data ?? []).flatMap((r): RankCheck[] =>
+        kwIds.has(r.keyword_id as string) && mkIds.has(r.market_id as string)
+          ? [{ keywordId: r.keyword_id as string, marketId: r.market_id as string, date: String(r.checked_on), organic: r.organic === null ? null : Number(r.organic), pack: r.pack === null ? null : Number(r.pack), others: asOthers(r.others), source: r.source === "audit" ? "audit" : "dataforseo" }]
+          : [],
+      ),
+      volumes: (vols.data ?? []).flatMap((r): VolumeMonth[] => {
+        const client = mkClient.get(r.market_id as string);
+        return client && kwText.has(`${client}|${r.keyword as string}`)
+          ? [{ keyword: r.keyword as string, marketId: r.market_id as string, month: String(r.month).slice(0, 7), volume: r.volume === null ? null : Number(r.volume), source: r.source === "audit" ? "audit" : "dataforseo" }]
+          : [];
+      }),
+      competitors: competitors.filter((c) => c.active && live.has(c.clientId)).map((c) => ({ clientId: c.clientId, domain: c.domain })),
+    };
   };
+  const asWatchClient = (c: { id: string; name: string; domain: string; niche: string; services: string[]; startedOn: string }): WatchClient => ({
+    id: c.id, name: c.name, domain: c.domain, niche: c.niche, services: c.services, nextServices: [],
+    startedOn: c.startedOn, health: "good", openComplaint: false, lastMood: null, lastUpsellSentOn: null,
+  });
+  const data = build(clients.filter((c) => c.active).map(asWatchClient));
+  const tracked = build(targetRows.filter((t) => t.active).map((t) => asWatchClient({ id: t.id, name: t.label, domain: t.domain ?? "", niche: t.niche, services: [], startedOn: t.addedAt.slice(0, 10) })));
   const s = settings.data as Record<string, unknown> | null;
   const runRows: WatchRun[] = ((runs.data ?? []) as Record<string, unknown>[]).map((r) => ({
-    id: r.id as string, clientIds: (r.client_ids as string[]) ?? [], pairs: Number(r.pairs), volumes: Boolean(r.volumes),
+    id: r.id as string, clientIds: (r.client_ids as string[]) ?? [], targetIds: (r.target_ids as string[] | undefined) ?? [], pairs: Number(r.pairs), volumes: Boolean(r.volumes),
     estUsd: Number(r.est_usd), actualUsd: r.actual_usd === null ? null : Number(r.actual_usd),
-    status: r.status === "attached" ? "attached" : "planned", checksSaved: r.checks_saved === null ? null : Number(r.checks_saved),
+    status: r.status === "attached" ? "attached" : r.status === "failed" ? "failed" : "planned",
+    mode: r.mode === "app" ? "app" : r.mode === "auto" ? "auto" : "prompt",
+    error: (r.error as string | null | undefined) ?? null,
+    checksSaved: r.checks_saved === null ? null : Number(r.checks_saved),
     createdAt: r.created_at as string, attachedAt: (r.attached_at as string | null) ?? null,
   }));
   const monthStart = nyMonthStartIso();
-  const spent = runRows.filter((r) => r.createdAt >= monthStart).reduce((t, r) => t + (r.actualUsd ?? r.estUsd), 0);
+  // Same count as the database (0041): the real cost once known, never under 30% of the estimate.
+  const spent = runRows.filter((r) => r.createdAt >= monthStart).reduce((t, r) => t + (r.actualUsd === null ? r.estUsd : scheduled ? Math.max(r.actualUsd, r.estUsd * 0.3) : r.actualUsd), 0);
   const months = (vols.data ?? []).map((r) => String(r.month).slice(0, 7)).sort();
   return {
     ready: true,
@@ -3178,10 +3247,15 @@ export const getWatch = cache(async (): Promise<WatchLive> => {
     canEdit: lead,
     isOwner: me.role === "owner",
     clients,
+    scheduled,
+    targets: targetRows,
     keywords,
     markets,
     competitors,
     data,
+    tracked,
+    lastChecked,
+    lastVolumeMonth,
     settings: s
       ? { capUsd: Number(s.monthly_usd), keywordsPerClient: Number(s.keywords_per_client), marketsPerClient: Number(s.markets_per_client), competitorsPerClient: Number(s.competitors_per_client) }
       : lead ? { capUsd: 20, keywordsPerClient: WATCH_RULES.limits.keywords, marketsPerClient: WATCH_RULES.limits.markets, competitorsPerClient: WATCH_RULES.limits.competitors } : null,
