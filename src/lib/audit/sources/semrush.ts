@@ -73,7 +73,12 @@ async function call(type: string, params: Record<string, string>): Promise<strin
     throw new SemrushError("Couldn't reach Semrush (no answer in 20 seconds).", true);
   }
   const text = await res.text();
-  if (!res.ok) throw new SemrushError(res.status === 429 ? "Semrush says too many requests. Try again in a minute." : `Semrush returned an error (${res.status}).`, res.status >= 500 || res.status === 429);
+  if (!res.ok) {
+    // Semrush explains refusals in the body ("ERROR 120 :: WRONG KEY - ID PAIR"): say why.
+    const why = semrushErrorOf(text.slice(0, 300));
+    if (why) throw why;
+    throw new SemrushError(res.status === 429 ? "Semrush says too many requests. Try again in a minute." : `Semrush returned an error (${res.status}).`, res.status >= 500 || res.status === 429);
+  }
   if (text.length > MAX_BYTES) throw new SemrushError("Semrush's answer was unexpectedly large; skipped.");
   return text;
 }
@@ -91,6 +96,22 @@ export interface SemrushSite {
 const int = (v: string | undefined): number | null => (v !== undefined && /^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : null);
 
 /**
+ * Semrush's own error line ("ERROR 132 :: API UNITS BALANCE IS ZERO") as a plain message, or
+ * null when the text isn't one. Only Semrush's code and its short reason are kept (the
+ * reason is capital letters and spaces; it never holds the key).
+ */
+export function semrushErrorOf(text: string): SemrushError | null {
+  const m = /^ERROR (\d{1,4}) :: ([A-Z0-9 ,.'-]{1,80})/.exec(text.trim());
+  if (!m) return null;
+  const code = Number(m[1]);
+  const reason = m[2]!.trim().toLowerCase();
+  if (code === 50) return null;
+  if (code === 120 || code === 130 || code === 131) return new SemrushError(`Semrush refused the key (${reason}). Check SEMRUSH_API_KEY in Vercel: it must be the API key from Semrush's Subscription info → API units page.`);
+  if (code === 132 || code === 133 || code === 134) return new SemrushError(`Semrush says the account has no API units for this (${reason}).`);
+  return new SemrushError(`Semrush couldn't do that lookup (error ${code}: ${reason}).`);
+}
+
+/**
  * Reads Semrush's CSV answer ("Domain;Rank;Organic Keywords;Organic Traffic;Organic Cost").
  * "ERROR 50 :: NOTHING FOUND" = Semrush has no data for the site (all null, not a failure).
  */
@@ -98,16 +119,8 @@ export function readDomainRank(domain: string, text: string): SemrushSite {
   const empty = { domain, keywords: null, visits: null, valueUsd: null };
   const t = text.trim();
   if (/^ERROR 50\b/.test(t)) return empty;
-  if (/^ERROR\b/.test(t)) {
-    const code = Number(/^ERROR (\d+)/.exec(t)?.[1] ?? 0);
-    throw new SemrushError(
-      code === 120 || code === 130 || code === 131
-        ? "Semrush refused the key. Check SEMRUSH_API_KEY in Vercel's settings."
-        : code === 132 || code === 133 || code === 134
-          ? "Semrush says the account has no API units left."
-          : `Semrush couldn't do that lookup (error ${code || "unknown"}).`,
-    );
-  }
+  const why = semrushErrorOf(t);
+  if (why) throw why;
   const [head, row] = t.split(/\r?\n/);
   if (!head || !row) return empty;
   const cols = head.split(";").map((c) => c.trim().toLowerCase());

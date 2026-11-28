@@ -2,7 +2,7 @@
 // read (untrusted), and that nothing is sent for a bad website. Synthetic data only.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { domainRank, isSemrushConfigured, readDomainRank, SEMRUSH_RULES, SemrushError, semrushKeyStatus } from "@/lib/audit/sources/semrush";
+import { domainRank, isSemrushConfigured, readDomainRank, SEMRUSH_RULES, SemrushError, semrushErrorOf, semrushKeyStatus } from "@/lib/audit/sources/semrush";
 
 describe("Semrush answers", () => {
   it("reads keywords, visits and value from the CSV row", () => {
@@ -18,8 +18,16 @@ describe("Semrush answers", () => {
 
   it("a refused key or an empty unit balance is a plain error", () => {
     expect(() => readDomainRank("x.example.com", "ERROR 120 :: WRONG KEY - ID PAIR")).toThrow(/refused the key/);
-    expect(() => readDomainRank("x.example.com", "ERROR 132 :: API UNITS BALANCE IS ZERO")).toThrow(/no API units left/);
+    expect(() => readDomainRank("x.example.com", "ERROR 132 :: API UNITS BALANCE IS ZERO")).toThrow(/no API units/);
     expect(() => readDomainRank("x.example.com", "ERROR 999 :: SOMETHING")).toThrow(SemrushError);
+  });
+
+  it("refusals (HTTP 403 bodies) say Semrush's own reason, short, never more", () => {
+    expect(semrushErrorOf("ERROR 120 :: WRONG KEY - ID PAIR")?.message).toMatch(/refused the key \(wrong key - id pair\)/);
+    expect(semrushErrorOf("ERROR 134 :: TOTAL LIMIT EXCEEDED")?.message).toMatch(/no API units/);
+    expect(semrushErrorOf("ERROR 50 :: NOTHING FOUND")).toBeNull();
+    expect(semrushErrorOf("<html>Forbidden</html>")).toBeNull();
+    expect(semrushErrorOf(`ERROR 777 :: ${"A".repeat(300)}`)!.message.length).toBeLessThan(160);
   });
 });
 
