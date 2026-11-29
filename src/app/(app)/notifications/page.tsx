@@ -22,6 +22,8 @@ const LABEL: Record<Notice["kind"], string> = {
   needs_owner: "Needs you",
   va_request: "VA request",
   va_decided: "Your request",
+  audit_request: "Audit request",
+  audit_ready: "Audit ready",
 };
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
 
@@ -64,7 +66,11 @@ export default async function NotificationsPage() {
             // A work order reassigned away can't be opened any more, so it isn't a link.
             return (
               <li key={n.id}>
-                {n.actionId && n.kind !== "unassigned" ? (
+                {n.kind === "audit_request" || n.kind === "audit_ready" ? (
+                  <Link href="/audits/requests" className="pressable block px-4 py-3">
+                    {body}
+                  </Link>
+                ) : n.actionId && n.kind !== "unassigned" ? (
                   <Link href={`/work/orders/${n.actionId}`} className="pressable block px-4 py-3">
                     {body}
                   </Link>

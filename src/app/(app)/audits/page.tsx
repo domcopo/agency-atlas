@@ -3,19 +3,21 @@
 // (owner) the shared audit settings. Owner, managers and salespeople; developers don't
 // see audits (the database decides which audits come back).
 
-import { ChevronRight, FileSearch, MousePointerClick, Plus } from "lucide-react";
+import { ChevronRight, ClipboardList, FileSearch, MousePointerClick, Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ComponentType, ReactNode } from "react";
 import { saveAuditUserCap } from "@/app/actions";
 import { AuditSettingsForm } from "@/components/audit/AuditSettingsForm";
 import { AdsPlansForm } from "@/components/audit/ads/AdsPlansForm";
+import { ProjectPromptForm } from "@/components/audit/requests/RequestForms";
+import { isOpenRequest, masterPrompt } from "@/lib/audit/request";
 import { SavedAuditCard } from "@/components/audit/SavedAuditCard";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { Fold } from "@/components/shell/Fold";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
 import { RoleNotice } from "@/components/shell/RoleNotice";
-import { getAudits, getAuditPreview, getAuditSettings, getAuditSpend, getMember, getSalespeople, SAMPLE_AUDIT_ID, usesDatabase } from "@/lib/data-source";
+import { getAuditRequests, getAudits, getAuditPreview, getAuditSettings, getAuditSpend, getMember, getProjectPrompt, getSalespeople, SAMPLE_AUDIT_ID, usesDatabase } from "@/lib/data-source";
 import { isLead } from "@/lib/roles";
 
 export const metadata: Metadata = { title: "Audits" };
@@ -65,7 +67,8 @@ function Door({
 export default async function AuditsPage() {
   const me = usesDatabase() ? await getMember() : null;
   if (usesDatabase() && !isLead(me?.role) && me?.role !== "sales") return <RoleNotice title="Audits" />;
-  const [{ ready, audits }, settings, spend] = await Promise.all([getAudits(), getAuditSettings(), getAuditSpend()]);
+  const [{ ready, audits }, settings, spend, requests, projectPrompt] = await Promise.all([getAudits(), getAuditSettings(), getAuditSpend(), getAuditRequests(), getProjectPrompt()]);
+  const openRequests = requests.items.filter((r) => isOpenRequest(r.status));
   const owner = me?.role === "owner";
   const lead = isLead(me?.role);
   const people = owner ? await getSalespeople() : [];
@@ -107,6 +110,19 @@ export default async function AuditsPage() {
           }
         />
       </div>
+
+      {requests.ready && (
+        <Link href="/audits/requests" className="pressable glass mt-3 flex items-center gap-3 rounded-3xl px-4 py-3">
+          <ClipboardList aria-hidden className="size-5 shrink-0 text-violet" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold">Audit requests</span>
+            <span className="block text-[11.5px] text-muted">
+              {openRequests.length ? `${openRequests.length} open · ${openRequests.filter((r) => r.status === "ready").length} ready to send` : "Full audits run in the Claude Project. Ask from any saved SEO audit."}
+            </span>
+          </span>
+          <ChevronRight aria-hidden className="size-5 shrink-0 text-faint" />
+        </Link>
+      )}
 
       {usesDatabase() && (!ready || !settings.ready) ? (
         <p className="glass mt-3 rounded-3xl px-4 py-3 text-sm text-muted">Saving audits needs one setup step first (0023 SQL).</p>
@@ -155,11 +171,18 @@ export default async function AuditsPage() {
       )}
 
       {owner && settings.ready && (
-        <Fold title="Settings" summary="Spending caps, agency name, SEO and Google Ads prices" label="Audit settings">
+        <Fold title="Settings" summary="Spending caps, agency name, SEO and Google Ads prices, audit prompt" label="Audit settings">
           <div className="glass mt-2.5 space-y-5 rounded-3xl p-4">
             <AuditSettingsForm caps={settings.caps} agencyName={settings.agency.agencyName} agencyWebsite={settings.agency.agencyWebsite} plans={settings.agency.plans} />
             <div className="border-t border-line pt-4">
               <AdsPlansForm plans={settings.adsPlans} ready={settings.adsReady} />
+            </div>
+            <div className="border-t border-line pt-4">
+              {projectPrompt.ready ? (
+                <ProjectPromptForm prompt={masterPrompt(projectPrompt.prompt)} isStarter={!projectPrompt.prompt} />
+              ) : (
+                <p className="text-sm text-muted">The audit prompt for audit requests needs one setup step first (0043 SQL).</p>
+              )}
             </div>
             {people.length > 0 && (
               <div className="border-t border-line pt-4">

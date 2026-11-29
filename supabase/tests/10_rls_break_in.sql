@@ -3188,6 +3188,87 @@ select test.expect('select * from public.scout_stage_moves', 0, 'sales without t
 commit;
 
 -- ---------------------------------------------------------------------------
+-- 7cj. Audit requests (0043): a salesperson asks (never assigns), the owner or a manager
+--      assigns a developer/owner/manager, the developer sees ONLY their own requests (never
+--      the audits), may only start, add the link + results and mark ready; the asker cancels,
+--      marks sent or uses the numbers. Allowed moves only; closed requests stay closed;
+--      nobody changes who asked, the audit or the brief. No deletes. Two-factor everywhere.
+-- ---------------------------------------------------------------------------
+insert into public.staff (id, name, role) values ('00000000-0000-0000-0000-0000000000b9', 'No login (test)', 'seo_developer');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$insert into public.audit_requests (id, audit_id, title, brief, due_on) values ('00000000-0000-0000-0000-00000000aa01', '00000000-0000-0000-0000-00000000ad01', 'Sample Plumbing (fictional)', 'Brief (test)', current_date + 1)$$, 1, 'sales asks for a full audit of their own audit');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on, assigned_staff) values ('00000000-0000-0000-0000-00000000ad01', 'X', 'Brief', current_date + 1, '00000000-0000-0000-0000-0000000000b3')$$, -1, 'sales cannot pick who runs it');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on) values ('00000000-0000-0000-0000-00000000ad04', 'X', 'Brief', current_date + 1)$$, -1, 'sales cannot ask for an audit they cannot read');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on, requested_by) values ('00000000-0000-0000-0000-00000000ad01', 'X', 'Brief', current_date + 1, '00000000-0000-0000-0000-0000000000a7')$$, -1, 'sales cannot ask in someone else''s name');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on, note) values ('00000000-0000-0000-0000-00000000ad01', 'X', 'Brief', current_date + 1, 'email owner@example.com')$$, -2, 'no email addresses in the note');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on, note) values ('00000000-0000-0000-0000-00000000ad01', 'X', 'Brief', current_date + 1, 'call 330-555-0142')$$, -2, 'no phone numbers in the note');
+select test.expect($$select * from public.audit_requests where id = '00000000-0000-0000-0000-00000000aa01' and status = 'requested' and result_url is null$$, 1, 'sales reads their request, status Requested');
+select test.expect($$update public.audit_requests set status = 'in_progress' where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'sales cannot start it');
+select test.expect($$update public.audit_requests set result_url = 'https://drive.google.com/file/d/x' where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'sales cannot add the link');
+select test.expect($$update public.audit_requests set brief = 'Other' where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'nobody can change the brief');
+select test.expect($$delete from public.audit_requests$$, -1, 'requests cannot be deleted');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.notifications where kind = 'audit_request' and title like 'Audit request needs someone:%'$$, 1, 'the owner is told a request needs someone');
+select test.expect($$update public.audit_requests set assigned_staff = '00000000-0000-0000-0000-0000000000b9' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'only a team login (developer, owner, manager) can be assigned');
+select test.expect($$update public.audit_requests set assigned_staff = '00000000-0000-0000-0000-0000000000b3' where id = '00000000-0000-0000-0000-00000000aa01'$$, 1, 'the owner assigns a developer');
+select test.expect($$update public.audit_requests set status = 'sent' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'a request cannot skip to Sent');
+select test.expect($$update public.audit_settings set project_prompt = 'Master prompt (test)', updated_by = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'the owner saves the master audit prompt');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$select * from public.notifications where kind = 'audit_request'$$, 1, 'a manager is told too');
+select test.expect($$update public.audit_settings set project_prompt = 'Changed (test)', updated_by = '00000000-0000-0000-0000-0000000000a2'$$, 0, 'a manager cannot change the master prompt');
+select test.expect($$insert into public.audit_requests (audit_id, title, brief, due_on) values ('00000000-0000-0000-0000-00000000ad03', 'X', 'Brief', current_date + 1)$$, -1, 'no requests for an archived audit');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect('select * from public.audit_requests', 1, 'the developer sees only the request assigned to them');
+select test.expect('select * from public.audits', 0, 'the developer still reads no audits');
+select test.expect($$select * from public.notifications where kind = 'audit_request' and title = 'Audit to run: Sample Plumbing (fictional)'$$, 1, 'the developer is told it is theirs');
+select test.expect($$update public.audit_requests set status = 'ready' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'cannot jump from Requested to Ready');
+select test.expect($$update public.audit_requests set status = 'in_progress' where id = '00000000-0000-0000-0000-00000000aa01'$$, 1, 'the developer starts it');
+select test.expect($$select * from public.audit_requests where started_at is not null$$, 1, 'the database stamps when it started');
+select test.expect($$update public.audit_requests set due_on = current_date + 30 where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'the developer cannot move the due date');
+select test.expect($$update public.audit_requests set assigned_staff = '00000000-0000-0000-0000-0000000000b5' where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'the developer cannot hand it to someone else');
+select test.expect($$update public.audit_requests set status = 'ready' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'Ready needs the audit link');
+select test.expect($$update public.audit_requests set result_url = 'https://files.example.com/audit.pdf' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'only Google Drive / Docs links');
+select test.expect($$update public.audit_requests set result_url = 'https://drive.google.com/file/d/abc123/view', results_text = 'ATLAS-RESULTS v1 (test)', status = 'ready' where id = '00000000-0000-0000-0000-00000000aa01'$$, 1, 'the developer adds the link and results and marks it ready');
+select test.expect($$update public.audit_requests set status = 'sent' where id = '00000000-0000-0000-0000-00000000aa01'$$, -1, 'the developer cannot mark it sent');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a5","aal":"aal2"}';
+select test.expect('select * from public.audit_requests', 0, 'another developer sees no one else''s requests');
+select test.expect($$update public.audit_requests set status = 'cancelled'$$, 0, 'another developer cannot change them');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a7","aal":"aal2"}';
+select test.expect('select * from public.audit_requests', 0, 'another salesperson sees no one else''s requests');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$select * from public.notifications where kind = 'audit_ready' and title = 'Audit ready: Sample Plumbing (fictional)'$$, 1, 'the salesperson is told it is ready');
+select test.expect($$update public.audit_requests set results_used_at = now() where id = '00000000-0000-0000-0000-00000000aa01'$$, 1, 'the salesperson records using the numbers');
+select test.expect($$update public.audit_requests set status = 'sent' where id = '00000000-0000-0000-0000-00000000aa01'$$, 1, 'the salesperson marks it sent');
+select test.expect($$select * from public.audit_requests where sent_at is not null and closed_by = '00000000-0000-0000-0000-0000000000a6'$$, 1, 'the database stamps when and who');
+select test.expect($$update public.audit_requests set status = 'in_progress' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'a sent request stays closed');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal1"}';
+select test.expect('select * from public.audit_requests', 0, 'no two-factor, no requests');
+commit;
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

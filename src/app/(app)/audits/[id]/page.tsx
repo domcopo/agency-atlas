@@ -8,6 +8,10 @@ import { notFound } from "next/navigation";
 import { archiveAudit } from "@/app/actions";
 import { AdsAuditView } from "@/components/audit/ads/AdsAuditView";
 import { AttachResults } from "@/components/audit/AttachResults";
+import { RequestAuditForm } from "@/components/audit/requests/RequestForms";
+import { RequestList } from "@/components/audit/requests/RequestList";
+import { nextBusinessDay } from "@/lib/audit/request";
+import { nyDate } from "@/lib/audit/spend";
 import { AuditSteps } from "@/components/audit/AuditSteps";
 import { RunAudit } from "@/components/audit/RunAudit";
 import { unknownPlaces } from "@/lib/audit/places-list";
@@ -24,7 +28,7 @@ import { RoleNotice } from "@/components/shell/RoleNotice";
 import { stateName } from "@/lib/audit/geo";
 import { buildAuditPrompt } from "@/lib/audit/prompt";
 import { AUDIT_SECTIONS, deckPages } from "@/lib/audit/sections";
-import { getAuditResultsBlock, getAuditSettings, getAuditSpend, getLatestAuditRun, getMember, getSavedAudit, usesDatabase } from "@/lib/data-source";
+import { getAuditRequests, getAuditResultsBlock, getAuditSettings, getAuditSpend, getLatestAuditRun, getMember, getSavedAudit, getTeam, getToday, usesDatabase } from "@/lib/data-source";
 import { formatShortDate } from "@/lib/format";
 import { isLead } from "@/lib/roles";
 
@@ -44,6 +48,10 @@ export default async function SavedAuditPage({ params }: { params: Promise<{ id:
   const runCard = { configured: isDataForSeoConfigured(), ready: runInfo.ready, run: runInfo.run, capsLine: capsLine(settings, spend) };
   if (audit.kind === "ads") return <AdsAuditView audit={audit} settings={settings} canEdit={canEdit} canArchive={isLead(me.role)} runCard={runCard} />;
   const i = audit.intake;
+  // Full audit requests (0043): run by a person in the Claude Project.
+  const [requests, team] = await Promise.all([getAuditRequests(), isLead(me.role) ? getTeam() : Promise.resolve({ members: [] })]);
+  const mine = requests.items.filter((r) => r.auditId === audit.id);
+  const people = team.members.map((m) => ({ id: m.id, name: m.name }));
   const heatPending = audit.hasResults && isLeadSnapConfigured() && !!heatPendingOf(await getAuditResultsBlock(audit.id));
   const heatOn = !!i?.modules.leadsnap && audit.sections.includes("heatmap") && isLeadSnapConfigured();
   // Semrush: say plainly when it's on for this audit but can't run (never shows the key).
@@ -113,6 +121,21 @@ export default async function SavedAuditPage({ params }: { params: Promise<{ id:
             </div>
           ) : (
             <p className="glass mt-3 rounded-3xl px-4 py-3 text-sm text-rose">The saved details no longer pass the check. Tap Edit to fix them.</p>
+          )}
+
+          <SectionTitle aside={requests.ready && mine.length ? <Link href="/audits/requests" className="font-semibold text-violet">All requests</Link> : undefined}>Full audit (Claude Project)</SectionTitle>
+          {!requests.ready ? (
+            <p className="glass rounded-3xl px-4 py-3 text-sm text-muted">Audit requests need one setup step first (0043 SQL).</p>
+          ) : (
+            <div className="space-y-2.5">
+              {mine.length > 0 && <RequestList items={mine} today={getToday()} empty="" />}
+              {i && canEdit && !audit.archived && (
+                <div className="glass rounded-3xl p-4">
+                  <p className="mb-3 text-xs text-muted">Someone runs your master audit prompt in the Claude Project (Semrush + DataForSEO) and adds the Google Drive link here. Use this for the full, client-ready audit; Run audit is the quick look.</p>
+                  <RequestAuditForm auditId={audit.id} people={people} defaultDue={nextBusinessDay(nyDate(new Date()))} />
+                </div>
+              )}
+            </div>
           )}
 
           <SectionTitle aside={`${pages} pages`}>Included</SectionTitle>

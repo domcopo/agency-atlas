@@ -55,6 +55,9 @@ import {
   getWatchAuditImport,
   WATCH_SETUP,
   getJourneySteps,
+  getAuditRequest,
+  getProjectPrompt,
+  NOTICE_KINDS,
 } from "@/lib/data-source";
 import { loadPrivateRoster, loadPrivateTeam } from "@/lib/private-data";
 import {
@@ -104,6 +107,8 @@ import { createHeatmap, getHeatmap, getHeatmapCompetitors, isLeadSnapConfigured,
 import { domainRank, isSemrushConfigured, SEMRUSH_RULES, SemrushError, type SemrushSite } from "@/lib/audit/sources/semrush";
 import { applyWords, AUDIT_WORDS_SCHEMA, AUDIT_WORDS_TASK, wordsInput } from "@/lib/audit/words";
 import { nyDate } from "@/lib/audit/spend";
+import { PROJECT_PROMPT_MAX } from "@/lib/audit/project-prompt";
+import { buildProjectBrief, isResultUrl, MOVE_TO, nextBusinessDay, REQUEST_LIMITS, requestMoves, type RequestMove } from "@/lib/audit/request";
 import { COOKIE_OPTIONS, createDatabaseClient, getCurrentMember, isDatabaseConfigured } from "@/lib/supabase/server";
 import { readAllRows } from "@/lib/paging";
 
@@ -1115,7 +1120,8 @@ export async function markNoticesRead() {
   revalidatePath("/", "layout");
 }
 
-const NOTICE_KIND_SET = new Set(["assigned", "unassigned", "due_changed", "comment", "reassign_request", "due_tomorrow"]);
+// Every kind on the Notices screen (the database refuses kinds it doesn't know yet).
+const NOTICE_KIND_SET = new Set<string>(NOTICE_KINDS.map((k) => k.kind));
 
 /** Which notice kinds I've muted (my own settings only; the database checks it's me). */
 export async function saveNoticeMutes(_prev: { error?: string; ok?: boolean } | undefined, form: FormData): Promise<{ error?: string; ok?: boolean }> {
@@ -4089,9 +4095,192 @@ export async function attachAuditResults(_prev: ResultsState, form: FormData): P
     console.warn(`Audit results not saved: ${error?.code ?? "no row"}`);
     return { error: MISSING_TABLE.has(error?.code ?? "") ? AUDITS_SETUP : error?.code === "23514" ? "The results are too big to store. Ask Claude for fewer keywords." : "Couldn't save the results (the audit may be archived, or not yours)." };
   }
+  // Came from an audit request's "Use these numbers": note it on the request (best effort;
+  // the database only lets the asker, owner or managers do it).
+  const requestId = text(form, "requestId", 40);
+  if (isUuid(requestId)) {
+    const used = await db.from("audit_requests").update({ results_used_at: new Date().toISOString() }).eq("id", requestId).eq("audit_id", id).is("results_used_at", null).select("id");
+    if (used.error) console.warn(`Request results not marked used: ${used.error.code}`);
+    revalidatePath("/audits/requests", "layout");
+  }
   revalidatePath("/audits", "layout");
   revalidatePath(`/audit/${id}`);
   return { warnings: checked.warnings, summary: checked.summary, saved: true };
+}
+
+// ---------------------------------------------------------------- Audit requests (docs/AUDIT_REQUESTS_PLAN.md, 0043)
+
+const REQUESTS_SETUP = "Audit requests need one setup step first (0043 SQL).";
+const CONTACT_LIKE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|\(?\d{3}\)?[ .-]?\d{3}[ .-]\d{4}/;
+
+/** Long text kept as typed (line breaks too), minus control characters. */
+function longText(form: FormData, key: string, max: number): string {
+  const v = form.get(key);
+  return typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max) : "";
+}
+
+const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+function requestError(code: string | undefined, fallback: string): string {
+  if (MISSING_TABLE.has(code ?? "")) return REQUESTS_SETUP;
+  if (code === "42501") return "You can't make that change on this request.";
+  if (code === "23514") return "That change isn't allowed (check the status, the link and who's assigned).";
+  return fallback;
+}
+
+export type RequestFormState = { error?: string; ok?: boolean; id?: string } | undefined;
+
+/**
+ * "Request full audit": owner, managers and salespeople, on a saved SEO audit they can read.
+ * Atlas writes the brief (the owner's prompt + this audit's inputs) and stores it on the
+ * request; nothing is sent anywhere. A salesperson can't pick who runs it.
+ */
+export async function requestAudit(_prev: RequestFormState, form: FormData): Promise<RequestFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || (!isLead(me.role) && me.role !== "sales")) return { error: "Only the owner, managers and salespeople can ask for an audit." };
+  const auditId = text(form, "auditId", 40);
+  if (!isUuid(auditId)) return { error: "Unknown audit." };
+  const audit = await getSavedAudit(auditId);
+  if (!audit) return { error: "Couldn't find that audit." };
+  if (audit.archived) return { error: "That audit is archived." };
+  if (audit.kind !== "seo" || !audit.intake) return { error: "Full audits are for SEO audits with complete details (Edit the audit first)." };
+  const today = nyDate(new Date());
+  const due = text(form, "dueOn", 10) || nextBusinessDay(today);
+  if (!isDay(due) || due < today || due > addDays(today, 60)) return { error: "Pick a due date between today and 60 days from now." };
+  const note = text(form, "note", REQUEST_LIMITS.note);
+  if (note && CONTACT_LIKE.test(note)) return { error: "Leave email addresses and phone numbers out of the note." };
+  let assigned: string | null = null;
+  const pick = text(form, "assignedStaff", 40);
+  if (pick) {
+    if (!isLead(me.role)) return { error: "The owner or a manager picks who runs it." };
+    if (!isUuid(pick) || !(await getTeam()).members.some((m) => m.id === pick)) return { error: "Pick someone from the list." };
+    assigned = pick;
+  }
+  const [settings, prompt] = await Promise.all([getAuditSettings(), getProjectPrompt()]);
+  if (!prompt.ready) return { error: REQUESTS_SETUP };
+  const brief = buildProjectBrief(
+    audit.intake,
+    { prompt: prompt.prompt, plans: settings.agency.plans, agencyName: settings.agency.agencyName, agencyWebsite: settings.agency.agencyWebsite },
+    { today, note: note || null },
+  );
+  if (brief.length > REQUEST_LIMITS.brief) return { error: "The audit prompt in Settings is too long." };
+  const db = await createDatabaseClient();
+  const { data, error } = await db
+    .from("audit_requests")
+    .insert({ audit_id: auditId, title: audit.intake.company.slice(0, 120), brief, due_on: due, note: note || null, assigned_staff: assigned })
+    .select("id")
+    .maybeSingle();
+  if (error || !data) {
+    console.warn(`Audit request not saved: ${error?.code ?? "no row"}`);
+    return { error: requestError(error?.code, "Couldn't save the request.") };
+  }
+  revalidatePath("/audits", "layout");
+  revalidatePath("/work");
+  return { ok: true, id: data.id as string };
+}
+
+/** Status buttons (Start, Ready, Sent, Cancel…). The database checks every move again. */
+export async function moveAuditRequest(form: FormData) {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me) return;
+  const id = text(form, "id", 40);
+  const move = text(form, "move", 20) as RequestMove;
+  if (!isUuid(id) || !(move in MOVE_TO)) return;
+  const r = await getAuditRequest(id);
+  if (!r) return;
+  const allowed = requestMoves(
+    { role: me.role, isAsker: r.requestedBy === me.userId, isAssignee: !!r.assignedStaff && r.assignedStaff === me.staffId },
+    { status: r.status, assigned: !!r.assignedStaff, hasLink: !!r.resultUrl },
+  );
+  if (!allowed.includes(move)) return;
+  const db = await createDatabaseClient();
+  const { error } = await db.from("audit_requests").update({ status: MOVE_TO[move] }).eq("id", id);
+  if (error) console.warn(`Audit request move refused: ${error.code}`);
+  revalidatePath("/audits/requests", "layout");
+  revalidatePath("/work");
+  revalidatePath(`/audits/${r.auditId}`);
+}
+
+/**
+ * The person running it: the Google Drive link and (optional) Claude's ATLAS-RESULTS reply,
+ * optionally marking it Ready. The results are stored as text only; they reach the audit's
+ * pages only when someone who can edit the audit taps "Use these numbers" (checked again).
+ */
+export async function saveAuditRequestWork(_prev: RequestFormState, form: FormData): Promise<RequestFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || (!isLead(me.role) && me.role !== "developer")) return { error: "Only the person running it, the owner or a manager can add the audit." };
+  const id = text(form, "id", 40);
+  if (!isUuid(id)) return { error: "Unknown request." };
+  const r = await getAuditRequest(id);
+  if (!r) return { error: "Couldn't find that request." };
+  if (r.status !== "requested" && r.status !== "in_progress" && r.status !== "ready") return { error: "This request is closed." };
+  const url = text(form, "resultUrl", REQUEST_LIMITS.url);
+  if (url && !isResultUrl(url)) return { error: "Paste a Google Drive or Google Docs link (https://drive.google.com/…)." };
+  const results = longText(form, "results", REQUEST_LIMITS.results + 1);
+  if (results.length > REQUEST_LIMITS.results) return { error: "That reply is too long. Paste only the ATLAS-RESULTS part." };
+  if (results && !extractResultsBlock(results).ok) return { error: "No ATLAS-RESULTS block found in what you pasted. Paste Claude's reply that ends with ATLAS-RESULTS v1, or leave the box empty." };
+  const markReady = form.get("ready") === "on";
+  if (markReady && !url) return { error: "Add the audit link before marking it ready." };
+  const patch: Record<string, unknown> = { result_url: url || null, results_text: results || null };
+  if (markReady && r.status === "in_progress") patch.status = "ready";
+  const db = await createDatabaseClient();
+  const { error } = await db.from("audit_requests").update(patch).eq("id", id);
+  if (error) {
+    console.warn(`Audit request work not saved: ${error.code}`);
+    return { error: requestError(error.code, "Couldn't save.") };
+  }
+  revalidatePath("/audits/requests", "layout");
+  revalidatePath("/work");
+  return { ok: true };
+}
+
+/** Owner and managers: who runs it and when it's due. */
+export async function assignAuditRequest(_prev: RequestFormState, form: FormData): Promise<RequestFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || !isLead(me.role)) return { error: "Only the owner or a manager assigns audit requests." };
+  const id = text(form, "id", 40);
+  if (!isUuid(id)) return { error: "Unknown request." };
+  const pick = text(form, "assignedStaff", 40);
+  if (pick && (!isUuid(pick) || !(await getTeam()).members.some((m) => m.id === pick))) return { error: "Pick someone from the list." };
+  const due = text(form, "dueOn", 10);
+  const today = nyDate(new Date());
+  if (!isDay(due) || due > addDays(today, 60)) return { error: "Pick a due date within the next 60 days." };
+  const db = await createDatabaseClient();
+  const { error } = await db.from("audit_requests").update({ assigned_staff: pick || null, due_on: due }).eq("id", id);
+  if (error) {
+    console.warn(`Audit request not assigned: ${error.code}`);
+    return { error: error.code === "23514" ? "That person can't take audit requests (their login needs to be linked to their team profile), or the request is already started." : requestError(error.code, "Couldn't save.") };
+  }
+  revalidatePath("/audits/requests", "layout");
+  return { ok: true };
+}
+
+/** Owner: the master audit prompt for the Claude Project (blank = the starter copy). */
+export async function saveProjectPrompt(_prev: RequestFormState, form: FormData): Promise<RequestFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can change the audit prompt." };
+  const prompt = longText(form, "prompt", PROJECT_PROMPT_MAX + 1);
+  if (prompt.length > PROJECT_PROMPT_MAX) return { error: `Keep the prompt under ${PROJECT_PROMPT_MAX.toLocaleString("en-US")} characters.` };
+  const secret = findSecrets(prompt);
+  if (secret) return { error: secret };
+  const db = await createDatabaseClient();
+  const { data, error } = await db
+    .from("audit_settings")
+    .update({ project_prompt: prompt || null, updated_by: me.userId, updated_at: new Date().toISOString() })
+    .eq("id", true)
+    .select("id");
+  if (error || !data?.length) {
+    console.warn(`Audit prompt not saved: ${error?.code ?? "no row"}`);
+    return { error: MISSING_TABLE.has(error?.code ?? "") ? REQUESTS_SETUP : "Couldn't save the prompt." };
+  }
+  revalidatePath("/audits", "layout");
+  return { ok: true };
 }
 
 /** Owner and managers: hide an audit (or bring it back). Never deleted. */

@@ -12,9 +12,10 @@ import { SOURCE_LABELS } from "@/lib/audit/data";
 import { fmtDate } from "@/lib/audit/format";
 import { RESULTS_LIMITS, RESULTS_MARKER } from "@/lib/audit/results";
 
-export function AttachResults({ id, attachedOn }: { id: string; attachedOn: string | null }) {
+export function AttachResults({ id, attachedOn, initial, requestId }: { id: string; attachedOn: string | null; initial?: string; requestId?: string }) {
   const [state, action, pending] = useActionState(attachAuditResults, undefined);
-  const [results, setResults] = useState("");
+  // From an audit request ("Use these numbers"): the reply the runner pasted, still checked here.
+  const [results, setResults] = useState(initial ?? "");
   const [fileNote, setFileNote] = useState<string | null>(null);
   const [checkedText, setCheckedText] = useState<string | null>(null);
 
@@ -43,6 +44,7 @@ export function AttachResults({ id, attachedOn }: { id: string; attachedOn: stri
   return (
     <form onSubmit={submit} className="glass space-y-3 rounded-3xl p-4">
       <input type="hidden" name="id" value={id} />
+      {requestId && <input type="hidden" name="requestId" value={requestId} />}
       <div>
         <p className="text-sm font-semibold">Attach results</p>
         <p className="text-xs text-muted">

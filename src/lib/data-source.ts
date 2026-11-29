@@ -25,6 +25,7 @@ import { deckPages, parseSections, type AuditSectionId } from "@/lib/audit/secti
 import { parseAdsResults, parseSeoResults } from "@/lib/audit/results";
 import { RUN_RULES } from "@/lib/audit/run";
 import { nyDate } from "@/lib/audit/spend";
+import { asRequestStatus, type RequestStatus } from "@/lib/audit/request";
 import { adsDeckPages, emptyAdsData, parseAdsIntake, parseAdsPlans, parseAdsSections, type AdsBundle, type AdsIntake, type AdsPlan, type AdsSectionId } from "@/lib/audit/ads";
 import { AUDIT_CAP_DEFAULTS, nyMonthStart, spendSummary, type AuditCaps, type SpendSummary } from "@/lib/audit/spend";
 import { buildSpending, type SpendingView } from "@/lib/spending";
@@ -1326,7 +1327,7 @@ export const getSuggestionDismissals = cache(async (): Promise<{ ready: boolean;
 /** In-app notices (0017). Written only by the database; each person reads only their own. */
 export interface Notice {
   id: string;
-  kind: "assigned" | "unassigned" | "due_changed" | "comment" | "reassign_request" | "due_tomorrow" | "client_lost" | "needs_owner" | "va_request" | "va_decided";
+  kind: "assigned" | "unassigned" | "due_changed" | "comment" | "reassign_request" | "due_tomorrow" | "client_lost" | "needs_owner" | "va_request" | "va_decided" | "audit_request" | "audit_ready";
   title: string;
   actionId: string | null;
   at: string;
@@ -1343,6 +1344,8 @@ export const NOTICE_KINDS: { kind: Notice["kind"]; label: string; who: "develope
   { kind: "needs_owner", label: "A client needs me (0032)", who: "owner" },
   { kind: "va_request", label: "A VA asks to pause or mark a client lost (0033)", who: "everyone" },
   { kind: "va_decided", label: "My request was approved or turned down (0033)", who: "everyone" },
+  { kind: "audit_request", label: "An audit request is mine to run, or needs someone (0043)", who: "everyone" },
+  { kind: "audit_ready", label: "An audit I asked for is ready (0043)", who: "everyone" },
 ];
 
 /**
@@ -2713,6 +2716,104 @@ export async function getSavedAudit(id: string): Promise<SavedAudit | null> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
   return (await getAudits()).audits.find((a) => a.id === id) ?? null;
 }
+
+// ---------------------------------------------------------------- Audit requests (docs/AUDIT_REQUESTS_PLAN.md, 0043)
+
+export interface AuditRequestView {
+  id: string;
+  auditId: string;
+  title: string;
+  status: RequestStatus;
+  dueOn: string;
+  note: string | null;
+  assignedStaff: string | null;
+  /** "you", a name (owner/managers), or null when nobody is assigned. */
+  assignedName: string | null;
+  requestedBy: string;
+  /** "you", or a name for the owner and managers. */
+  requestedByName: string | null;
+  resultUrl: string | null;
+  hasResults: boolean;
+  resultsUsed: boolean;
+  createdAt: string;
+  readyAt: string | null;
+  sentAt: string | null;
+}
+
+const REQUEST_COLUMNS = "id, audit_id, title, status, due_on, note, assigned_staff, requested_by, result_url, results_used_at, created_at, ready_at, sent_at";
+
+/**
+ * Audit requests the signed-in person may see (the database decides: owner/managers all,
+ * a salesperson their own, a developer only those assigned to them). Open ones first, by
+ * due date. ready=false before 0043. Big fields (brief, results) are read one at a time.
+ */
+export const getAuditRequests = cache(async (): Promise<{ ready: boolean; items: AuditRequestView[] }> => {
+  if (!usesDatabase()) return { ready: false, items: [] };
+  const me = await getMember();
+  if (!me || (!isLead(me.role) && me.role !== "sales" && me.role !== "developer")) return { ready: false, items: [] };
+  const db = await createDatabaseClient();
+  const lead = isLead(me.role);
+  const [rows, hasRes, team, staff] = await Promise.all([
+    db.from("audit_requests").select(REQUEST_COLUMNS).order("due_on").order("created_at", { ascending: false }).limit(300),
+    db.from("audit_requests").select("id").not("results_text", "is", null).limit(300),
+    lead ? db.from("team_members").select("user_id, display_name") : Promise.resolve({ data: [] as { user_id: string; display_name: string }[] }),
+    lead ? getTeam() : Promise.resolve({ members: [] as TeamMember[] }),
+  ]);
+  if (rows.error) return { ready: false, items: [] };
+  const withResults = new Set((hasRes.data ?? []).map((r) => r.id as string));
+  const people = new Map((team.data ?? []).map((t) => [t.user_id as string, t.display_name as string]));
+  const staffNames = new Map(staff.members.map((m) => [m.id, m.name]));
+  const items: AuditRequestView[] = [];
+  for (const r of rows.data ?? []) {
+    const status = asRequestStatus(r.status);
+    if (!status) continue;
+    const assigned = (r.assigned_staff as string | null) ?? null;
+    const by = r.requested_by as string;
+    items.push({
+      id: r.id as string,
+      auditId: r.audit_id as string,
+      title: r.title as string,
+      status,
+      dueOn: r.due_on as string,
+      note: (r.note as string | null) ?? null,
+      assignedStaff: assigned,
+      assignedName: !assigned ? null : assigned === me.staffId ? "you" : (staffNames.get(assigned) ?? null),
+      requestedBy: by,
+      requestedByName: by === me.userId ? "you" : (people.get(by) ?? null),
+      resultUrl: (r.result_url as string | null) ?? null,
+      hasResults: withResults.has(r.id as string),
+      resultsUsed: Boolean(r.results_used_at),
+      createdAt: r.created_at as string,
+      readyAt: (r.ready_at as string | null) ?? null,
+      sentAt: (r.sent_at as string | null) ?? null,
+    });
+  }
+  const open = (s: RequestStatus) => s === "requested" || s === "in_progress" || s === "ready";
+  return { ready: true, items: [...items.filter((i) => open(i.status)), ...items.filter((i) => !open(i.status))] };
+});
+
+/** One request with its brief and pasted results (null: not found or not readable). */
+export async function getAuditRequest(id: string): Promise<(AuditRequestView & { brief: string; resultsText: string | null }) | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
+  const item = (await getAuditRequests()).items.find((i) => i.id === id);
+  if (!item) return null;
+  const db = await createDatabaseClient();
+  const { data, error } = await db.from("audit_requests").select("brief, results_text").eq("id", id).maybeSingle();
+  if (error || !data) return null;
+  return { ...item, brief: String(data.brief ?? ""), resultsText: (data.results_text as string | null) ?? null };
+}
+
+/** The owner's master audit prompt (0043). ready=false before 0043; prompt null = use the starter. */
+export const getProjectPrompt = cache(async (): Promise<{ ready: boolean; prompt: string | null }> => {
+  if (!usesDatabase()) return { ready: false, prompt: null };
+  const me = await getMember();
+  if (!me || (!isLead(me.role) && me.role !== "sales")) return { ready: false, prompt: null };
+  const db = await createDatabaseClient();
+  const { data, error } = await db.from("audit_settings").select("project_prompt").maybeSingle();
+  if (error) return { ready: false, prompt: null };
+  const p = typeof data?.project_prompt === "string" ? data.project_prompt : null;
+  return { ready: true, prompt: p };
+});
 
 /**
  * The pages for a saved audit. Phase A: settings come from the intake + the owner's audit

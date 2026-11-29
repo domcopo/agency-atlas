@@ -3,7 +3,7 @@
 // one page for all work, with chips, filters, saved views, a compact grouped list, and
 // List | Board | Team views. The old Work orders page (/work/orders) redirects here.
 
-import { Award } from "lucide-react";
+import { Award, ChevronRight } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PriorityList } from "@/components/cards/ActionRow";
@@ -27,8 +27,8 @@ import { TeamView } from "@/components/work/TeamView";
 import { HubShortcuts, ShortcutHint, ShortcutsPopup } from "@/components/work/HubShortcuts";
 import { UndoToast } from "@/components/work/UndoToast";
 import { clientLabel } from "@/lib/agency";
-import { getAiStatus, getDeveloperViewer, getDeveloperWork, getMember, getMyClientContacts, getOps, getSampleDevelopers, getStepsReady, getSuggestionDismissals, getTeam, getToday, getWorkOrderDrafts, getWorkOrders, getWorkRules, showsSamples, usesDatabase } from "@/lib/data-source";
-import { cn } from "@/lib/format";
+import { getAiStatus, getAuditRequests, getDeveloperViewer, getDeveloperWork, getMember, getMyClientContacts, getOps, getSampleDevelopers, getStepsReady, getSuggestionDismissals, getTeam, getToday, getWorkOrderDrafts, getWorkOrders, getWorkRules, showsSamples, usesDatabase } from "@/lib/data-source";
+import { cn, formatShortDate } from "@/lib/format";
 import { draftAdded, promiseMissed, suggestWorkOrders, workloadRows, workOrderGroups, workOrdersAsText } from "@/lib/ops";
 import { canPreview } from "@/lib/preview";
 import { isLead } from "@/lib/roles";
@@ -46,7 +46,8 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
   // Developers, or the owner/a manager previewing one (look only): the work-first screen.
   const dev = await getDeveloperViewer();
   if (dev) {
-    const [items, contacts, stepsReady] = await Promise.all([getDeveloperWork(), getMyClientContacts(), getStepsReady()]);
+    const [items, contacts, stepsReady, auditRequests] = await Promise.all([getDeveloperWork(), getMyClientContacts(), getStepsReady(), dev.preview ? Promise.resolve({ ready: false, items: [] }) : getAuditRequests()]);
+    const toRun = auditRequests.items.filter((r) => r.status === "requested" || r.status === "in_progress");
     const mine = items.map((i) => i.action!).filter(Boolean);
     return (
       <>
@@ -54,6 +55,15 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
         {dev.staffId ? (
           <Columns layout="main">
             <Column>
+            {toRun.length > 0 && (
+              <Link href="/audits/requests" className="pressable glass mb-3 flex items-center gap-3 rounded-3xl px-4 py-3">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold">Audit requests: {toRun.length} to run</span>
+                  <span className="block text-[11.5px] text-muted">Next due {formatShortDate(toRun.map((r) => r.dueOn).sort()[0]!)} · copy the brief into the Claude Project</span>
+                </span>
+                <ChevronRight aria-hidden className="size-5 shrink-0 text-faint" />
+              </Link>
+            )}
             <DeveloperWork items={mine} today={today} readOnly={dev.preview} stepsReady={stepsReady} />
             <p className="mt-2 px-1 text-[11px] text-faint">
               Stuck? Say on what, so a manager can help. Ask a manager to change steps or dates.{" "}
