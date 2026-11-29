@@ -44,6 +44,9 @@ import { asIdeaKind, asIdeaStatus, sortGoals, type Idea, type PersonGoal } from 
 import { SALES_RULES, type LeadFollowUp, type LeadTouch, type SalesLead, type SalesPerson, type SalesPipeline } from "@/lib/sales";
 import { asMemberRole, canCare, isLead, MEMBER_ROLES, type MemberRole } from "@/lib/roles";
 import { asOutcome, asVisitKind, PROSPECT_STATUSES, SCOUT_RULES, type Prospect as ScoutProspect, type ProspectStatus, type ScoutSignals, type ScoutSpendRow, type ScoutVisit } from "@/lib/scout";
+import { columnOf, type BoardCard } from "@/lib/pipeline";
+import { cleanOffers, dealMonthlyUsd } from "@/lib/offers";
+import { samplePipeline, SAMPLE_REPS } from "@/fixtures/pipeline-sample";
 import {
   buildPriorities,
   byImportance,
@@ -2945,9 +2948,13 @@ export interface ScoutData {
   people: { userId: string; name: string }[];
   /** Owner only: user id → name, for "assigned to" and "found by". */
   names: Map<string, string>;
+  /** true once 0042 (pipeline board) is run. */
+  pipeline: boolean;
 }
 
 const PROSPECT_COLUMNS = "id, run_id, name, website, category, address, town, lat, lng, maps_url, rating, reviews, signals, score, reasons, angle, status, assigned_to, next_ok_on, created_at";
+/** 0042 (pipeline board). Read separately-capable: before 0042 the select falls back to the columns above. */
+const PIPELINE_COLUMNS = `${PROSPECT_COLUMNS}, county, offers, monthly_usd, next_follow_up, won_confirmed_at`;
 
 function toProspect(r: Record<string, unknown>): ScoutProspect {
   const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -2973,11 +2980,24 @@ function toProspect(r: Record<string, unknown>): ScoutProspect {
     assignedTo: (r.assigned_to as string | null) ?? null,
     nextOkOn: (r.next_ok_on as string | null) ?? null,
     createdAt: String(r.created_at),
+    county: (r.county as string | null) ?? null,
+    offers: Array.isArray(r.offers) ? (r.offers as string[]) : [],
+    monthlyOverrideUsd: num(r.monthly_usd),
+    nextFollowUp: (r.next_follow_up as string | null) ?? null,
+    wonConfirmed: Boolean(r.won_confirmed_at),
   };
 }
 
+/** Prospects with the pipeline columns (0042), or without them before 0042 is run. */
+async function readProspects(db: Awaited<ReturnType<typeof createDatabaseClient>>) {
+  const q = (cols: string) => db.from("scout_prospects").select(cols).is("archived_at", null).order("score", { ascending: false }).limit(2000);
+  const full = await q(PIPELINE_COLUMNS);
+  if (!full.error) return { ...full, pipeline: true };
+  return { ...(await q(PROSPECT_COLUMNS)), pipeline: false };
+}
+
 export const getScout = cache(async (): Promise<ScoutData> => {
-  const none: ScoutData = { ready: false, me: "", role: "", settings: { monthlyUsd: SCOUT_RULES.monthlyUsd, perRepMonthlyUsd: SCOUT_RULES.perRepMonthlyUsd, revisitDays: SCOUT_RULES.revisitDays }, myCapUsd: null, runs: [], prospects: [], visits: [], spend: [], people: [], names: new Map() };
+  const none: ScoutData = { ready: false, me: "", role: "", settings: { monthlyUsd: SCOUT_RULES.monthlyUsd, perRepMonthlyUsd: SCOUT_RULES.perRepMonthlyUsd, revisitDays: SCOUT_RULES.revisitDays }, myCapUsd: null, runs: [], prospects: [], visits: [], spend: [], people: [], names: new Map(), pipeline: false };
   if (!usesDatabase()) return none;
   const me = await getMember();
   if (!me || (!isLead(me.role) && me.role !== "sales")) return none;
@@ -2987,7 +3007,7 @@ export const getScout = cache(async (): Promise<ScoutData> => {
   const monthAgo = new Date(Date.now() - 40 * 86_400_000).toISOString();
   const [runs, prospects, visits, spend, limit, team] = await Promise.all([
     db.from("scout_runs").select("id, created_by, area, kinds, size, est_usd, status, found, created_at").order("created_at", { ascending: false }).limit(100),
-    db.from("scout_prospects").select(PROSPECT_COLUMNS).is("archived_at", null).order("score", { ascending: false }).limit(2000),
+    readProspects(db),
     db.from("scout_visits").select("prospect_id, kind, outcome, note, at, user_id").order("at", { ascending: false }).limit(3000),
     db.from("scout_spend").select("user_id, usd, at").gte("at", monthAgo).limit(5000),
     db.from("scout_user_limits").select("monthly_usd").eq("user_id", me.userId).maybeSingle(),
@@ -3015,7 +3035,8 @@ export const getScout = cache(async (): Promise<ScoutData> => {
       found: r.found === null ? null : Number(r.found),
       createdAt: r.created_at as string,
     })),
-    prospects: ((prospects.data ?? []) as Record<string, unknown>[]).map(toProspect),
+    prospects: ((prospects.data ?? []) as unknown as Record<string, unknown>[]).map(toProspect),
+    pipeline: prospects.pipeline,
     visits: (visits.data ?? []).flatMap((v) => {
       const kind = asVisitKind(String(v.kind));
       const outcome = asOutcome(String(v.outcome));
@@ -3431,4 +3452,70 @@ export const getIdeas = cache(async (): Promise<IdeasView> => {
   });
   // Belt and braces: only the owner gets anyone else's ideas.
   return { ready: true, inbox: isOwner ? ideas : [], mine: ideas.filter((i) => i.mine), isOwner };
+});
+
+// ---------------------------------------------------------------------------
+// Sales pipeline board (0042, docs/SALES_COMMAND_CENTER_PLAN.md piece 1). Built from the
+// Scout prospects the database lets this person see (a salesperson: their own + the
+// unclaimed pool). Demo mode (no database) shows fictional "(sample)" cards only.
+// ---------------------------------------------------------------------------
+
+export interface PipelineData {
+  /** "real": from the database; "sample": demo mode; "none": not set up / not allowed. */
+  source: "real" | "sample" | "none";
+  /** true once 0038 is run (cards can move). */
+  canMove: boolean;
+  role: string;
+  me: string;
+  cards: BoardCard[];
+  /** Owner (and demo): user id → name. Others see "a rep". */
+  names: Record<string, string>;
+  /** Owner: salespeople for the rep filter. */
+  reps: { id: string; name: string }[];
+  counties: string[];
+}
+
+export const getPipeline = cache(async (): Promise<PipelineData> => {
+  if (showsSamples()) {
+    return {
+      source: "sample",
+      canMove: false,
+      role: "owner",
+      me: "",
+      cards: samplePipeline,
+      names: SAMPLE_REPS,
+      reps: Object.entries(SAMPLE_REPS).map(([id, name]) => ({ id, name })),
+      counties: [...new Set(samplePipeline.map((c) => c.county).filter((c): c is string => Boolean(c)))].sort(),
+    };
+  }
+  const scout = await getScout();
+  if (!scout.ready) return { source: "none", canMove: false, role: scout.role, me: scout.me, cards: [], names: {}, reps: [], counties: [] };
+  const cards: BoardCard[] = scout.prospects
+    .filter((p) => columnOf(p) !== null)
+    .map((p) => {
+      const offers = cleanOffers(p.offers);
+      return {
+        id: p.id,
+        name: p.name,
+        town: p.town,
+        county: p.county,
+        offers,
+        monthlyUsd: dealMonthlyUsd(offers, p.monthlyOverrideUsd),
+        assignedTo: p.assignedTo,
+        nextFollowUp: p.nextFollowUp,
+        status: p.status,
+        wonConfirmed: p.wonConfirmed,
+        score: p.score,
+      };
+    });
+  return {
+    source: "real",
+    canMove: scout.pipeline,
+    role: scout.role,
+    me: scout.me,
+    cards,
+    names: Object.fromEntries(scout.names),
+    reps: scout.people.map((p) => ({ id: p.userId, name: p.name })),
+    counties: [...new Set(cards.map((c) => c.county).filter((c): c is string => Boolean(c)))].sort(),
+  };
 });

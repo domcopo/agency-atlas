@@ -7,7 +7,10 @@ import { ExternalLink, MapPin } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { assignProspects, claimProspect, skipProspect } from "@/app/actions";
+import { assignProspects, claimProspect, confirmWin, skipProspect } from "@/app/actions";
+import { DealForm } from "@/components/pipeline/DealForm";
+import { OfferBadges } from "@/components/pipeline/OfferBadge";
+import { cleanOffers, dealMonthlyUsd, formatMonthly } from "@/lib/offers";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { Pill } from "@/components/labels/labels";
 import { milesFromBase, scoreTone } from "@/components/scout/ProspectRow";
@@ -49,6 +52,7 @@ export default async function ProspectPage({ params }: { params: Promise<{ id: s
   if (!p) notFound();
   const lead = isLead(me?.role);
   const owner = me?.role === "owner";
+  const dealValue = dealMonthlyUsd(cleanOffers(p.offers), p.monthlyOverrideUsd);
   const mine = p.assignedTo === scout.me;
   const inPool = p.assignedTo === null && p.status === "new";
   const canLog = lead || mine;
@@ -110,8 +114,32 @@ export default async function ProspectPage({ params }: { params: Promise<{ id: s
           </form>
         )}
 
-        {canLog && p.status !== "do_not_contact" && (
+        {canLog && p.status !== "do_not_contact" && p.status !== "skipped" && (
           <>
+            <SectionTitle aside={dealValue > 0 ? formatMonthly(dealValue) : undefined}>Deal</SectionTitle>
+            <GlassCard className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <OfferBadges offers={p.offers} />
+                {p.status === "won" && (
+                  <Pill color={p.wonConfirmed ? "lime" : "amber"}>{p.wonConfirmed ? "Win confirmed by the owner" : "Won, waiting for the owner to confirm"}</Pill>
+                )}
+              </div>
+              {scout.pipeline ? (
+                <DealForm prospectId={p.id} offers={p.offers} nextFollowUp={p.nextFollowUp} monthlyOverrideUsd={p.monthlyOverrideUsd} county={p.county} role={scout.role} />
+              ) : (
+                <p className="text-sm text-muted">Offers and follow-up dates need one setup step first (0042 SQL).</p>
+              )}
+              {owner && p.status === "won" && scout.pipeline && (
+                <form action={confirmWin}>
+                  <input type="hidden" name="prospectId" value={p.id} />
+                  {p.wonConfirmed && <input type="hidden" name="undo" value="1" />}
+                  <button type="submit" className={cn("pressable min-h-11 w-full rounded-xl border text-sm font-semibold", p.wonConfirmed ? "border-line bg-white/5 text-muted" : "border-lime/40 bg-lime/10 text-lime")}>
+                    {p.wonConfirmed ? "Take back the confirmation" : "Confirm this win (counts toward MRR)"}
+                  </button>
+                </form>
+              )}
+            </GlassCard>
+
             <SectionTitle>After a walk-in or call</SectionTitle>
             <GlassCard>
               <VisitButtons prospectId={p.id} />

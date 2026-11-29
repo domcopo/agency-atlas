@@ -1738,7 +1738,10 @@ select test.expect($$insert into public.scout_prospects (run_id, business_key, n
 select test.expect($$insert into public.scout_prospects (run_id, business_key, name, score, angle, assigned_to) values ('00000000-0000-0000-0000-0000000005c1', 'n:x|y', 'The Pat Example (fictional) LLC', 50, 'seo', '00000000-0000-0000-0000-0000000000a6')$$, 0, 'a business that is already a client is skipped');
 select test.expect($$insert into public.scout_prospects (run_id, business_key, name, score, angle, assigned_to) values ('00000000-0000-0000-0000-0000000005c1', 'n:a|b', 'Sample Roofing (fictional), Inc.', 50, 'seo', '00000000-0000-0000-0000-0000000000a6')$$, 0, 'a business already in the GoHighLevel copy is skipped (even though sales cannot read that lead)');
 select test.expect($$update public.scout_prospects set name = 'Renamed' where id = '00000000-0000-0000-0000-0000000005a1'$$, -1, 'nobody can change a prospect''s business facts');
-select test.expect($$update public.scout_prospects set status = 'won' where id = '00000000-0000-0000-0000-0000000005a1'$$, 0, 'sales cannot change their prospect''s status directly (only by logging a visit)');
+-- 0038 (pipeline board, approved 2026-11-25) replaced "sales cannot change their prospect's
+-- status directly": a salesperson may now move their OWN card, but never to Won without an
+-- offer, never someone else's card, never a confirmed win (all in 7cf).
+select test.expect($$update public.scout_prospects set status = 'won' where id = '00000000-0000-0000-0000-0000000005a1'$$, -2, 'sales cannot mark their card Won without an offer');
 select test.expect($$delete from public.scout_prospects$$, -1, 'sales cannot delete prospects');
 select test.expect($$insert into public.scout_visits (prospect_id, kind, outcome, note) values ('00000000-0000-0000-0000-0000000005a1', 'walk_in', 'not_interested', 'Owner busy, try spring')$$, 1, 'sales logs a walk-in on their prospect');
 select test.expect($$select * from public.scout_prospects where id = '00000000-0000-0000-0000-0000000005a1' and status = 'not_interested' and next_ok_on > current_date and assigned_to = '00000000-0000-0000-0000-0000000000a6'$$, 1, 'not interested: status moves and a try-again date is set; nothing else changes');
@@ -1782,7 +1785,9 @@ select test.expect('select * from public.scout_visits', 0, 'a salesperson cannot
 select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a6' where id = '00000000-0000-0000-0000-0000000005a3'$$, -1, 'a salesperson cannot claim for someone else');
 select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a7', status = 'won', archived_at = now() where id = '00000000-0000-0000-0000-0000000005a2'$$, -1, 'claiming cannot change anything else');
 select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a7' where id = '00000000-0000-0000-0000-0000000005a2'$$, 1, 'a salesperson claims a pool prospect for themselves');
-select test.expect($$update public.scout_prospects set assigned_to = null where id = '00000000-0000-0000-0000-0000000005a2'$$, 0, 'a salesperson cannot put a prospect back in the pool');
+-- Since 0038 a salesperson can reach their own card, so this is now refused outright (-1)
+-- instead of matching no rows (0). Still refused.
+select test.expect($$update public.scout_prospects set assigned_to = null where id = '00000000-0000-0000-0000-0000000005a2'$$, -1, 'a salesperson cannot put a prospect back in the pool');
 select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a7' where id = '00000000-0000-0000-0000-0000000005a1'$$, 0, 'a salesperson cannot take someone else''s prospect');
 select test.expect($$insert into public.scout_visits (prospect_id, kind, outcome) values ('00000000-0000-0000-0000-0000000005a3', 'walk_in', 'owner')$$, -1, 'a salesperson cannot log a visit on a pool prospect they have not claimed');
 select test.expect($$insert into public.scout_visits (prospect_id, kind, outcome) values ('00000000-0000-0000-0000-0000000005a2', 'walk_in', 'no_soliciting')$$, 1, 'a salesperson logs "no soliciting" on their prospect');
@@ -3085,6 +3090,101 @@ commit;
 begin;
 set local role anon;
 select test.expect('select * from public.watch_targets', -1, 'signed out cannot read tracked targets');
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 7ci. Sales pipeline (0042, first run as 0038_sales_pipeline.sql): new stages, deal fields, reps move only their own cards,
+--      Won needs an offer, only the owner confirms a win, outcomes move forward only,
+--      every stage change is logged by the database (add-only).
+-- ---------------------------------------------------------------------------
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$insert into public.scout_prospects (id, run_id, business_key, name, score, angle, assigned_to, county) values ('00000000-0000-0000-0000-0000000005b1', '00000000-0000-0000-0000-0000000005c2', 'd:pipe-one.example.com', 'Sample Pipe One (fictional)', 60, 'seo', '00000000-0000-0000-0000-0000000000a6', 'Mahoning')$$, 1, 'owner gives a new prospect to a salesperson, with its county');
+select test.expect($$insert into public.scout_prospects (id, run_id, business_key, name, score, angle) values ('00000000-0000-0000-0000-0000000005b2', '00000000-0000-0000-0000-0000000005c2', 'd:pipe-two.example.com', 'Sample Pipe Two (fictional)', 55, 'ads')$$, 1, 'owner adds a pool prospect');
+select test.expect($$insert into public.scout_prospects (id, run_id, business_key, name, score, angle, assigned_to) values ('00000000-0000-0000-0000-0000000005b3', '00000000-0000-0000-0000-0000000005c2', 'd:pipe-three.example.com', 'Sample Pipe Three (fictional)', 50, 'website', '00000000-0000-0000-0000-0000000000a7')$$, 1, 'owner gives a prospect to the other salesperson');
+select test.expect($$insert into public.scout_prospects (run_id, business_key, name, score, angle, offers) values ('00000000-0000-0000-0000-0000000005c2', 'd:pipe-x.example.com', 'Sample Pipe X (fictional)', 50, 'seo', '{billboards}')$$, -2, 'unknown offers are rejected');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set status = 'talked' where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'a salesperson moves their own card to "talked to owner"');
+select test.expect($$select * from public.scout_stage_moves where prospect_id = '00000000-0000-0000-0000-0000000005b1' and from_status = 'new' and to_status = 'talked' and user_id = '00000000-0000-0000-0000-0000000000a6'$$, 1, 'the database logs the stage change and who made it');
+select test.expect($$update public.scout_prospects set status = 'won' where id = '00000000-0000-0000-0000-0000000005b1'$$, -2, 'Won needs at least one offer');
+select test.expect($$update public.scout_prospects set offers = '{seo,website}', next_follow_up = current_date + 2, guarantee_years = true where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'a salesperson sets offers, follow-up date and guarantee checks on their card');
+select test.expect($$update public.scout_prospects set status = 'won' where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'with an offer, a salesperson marks their card Won');
+select test.expect($$update public.scout_prospects set monthly_usd = 9999 where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot change the monthly value');
+select test.expect($$update public.scout_prospects set won_confirmed_at = now() where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot confirm a win');
+select test.expect($$update public.scout_prospects set county = 'Elsewhere' where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot change the county');
+select test.expect($$update public.scout_prospects set status = 'skipped' where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot skip a card');
+select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a7' where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot hand their card to someone else');
+select test.expect($$update public.scout_prospects set status = 'talked' where id = '00000000-0000-0000-0000-0000000005b3'$$, 0, 'a salesperson cannot move someone else''s card');
+select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a6', offers = '{ads}' where id = '00000000-0000-0000-0000-0000000005b2'$$, -1, 'claiming from the pool cannot change anything else');
+select test.expect($$update public.scout_prospects set assigned_to = '00000000-0000-0000-0000-0000000000a6' where id = '00000000-0000-0000-0000-0000000005b2'$$, 1, 'claiming from the pool still works');
+select test.expect($$insert into public.scout_visits (prospect_id, kind, outcome) values ('00000000-0000-0000-0000-0000000005b2', 'walk_in', 'owner')$$, 1, 'a salesperson logs "talked to the owner"');
+select test.expect($$select * from public.scout_prospects where id = '00000000-0000-0000-0000-0000000005b2' and status = 'talked'$$, 1, 'talked to the owner moves the card to "talked"');
+select test.expect($$insert into public.scout_visits (prospect_id, kind, outcome) values ('00000000-0000-0000-0000-0000000005b2', 'walk_in', 'not_in')$$, 1, 'a later "not in" visit is logged...');
+select test.expect($$select * from public.scout_prospects where id = '00000000-0000-0000-0000-0000000005b2' and status = 'talked'$$, 1, '...but never moves the card backwards');
+select test.expect($$insert into public.scout_stage_moves (prospect_id, from_status, to_status) values ('00000000-0000-0000-0000-0000000005b1', 'new', 'won')$$, -1, 'nobody writes the stage log directly');
+select test.expect($$update public.scout_stage_moves set to_status = 'lost'$$, -1, 'the stage log cannot be changed');
+select test.expect($$delete from public.scout_stage_moves$$, -1, 'the stage log cannot be deleted');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a7","aal":"aal2"}';
+select test.expect($$select * from public.scout_stage_moves where user_id = '00000000-0000-0000-0000-0000000000a6'$$, 0, 'a salesperson cannot read another salesperson''s stage changes');
+select test.expect($$update public.scout_prospects set status = 'new' where id = '00000000-0000-0000-0000-0000000005a2'$$, -1, 'a salesperson cannot bring a do-not-contact business back');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set won_confirmed_at = now() where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a manager cannot confirm a win');
+select test.expect($$update public.scout_prospects set status = 'proposal' where id = '00000000-0000-0000-0000-0000000005b3'$$, 1, 'a manager moves any card');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set won_confirmed_at = '2020-01-01' where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'the owner confirms a win');
+select test.expect($$select * from public.scout_prospects where id = '00000000-0000-0000-0000-0000000005b1' and won_confirmed_by = '00000000-0000-0000-0000-0000000000a1' and won_confirmed_at > now() - interval '1 minute'$$, 1, 'the database stamps who confirmed it and when (no back-dating)');
+select test.expect($$update public.scout_prospects set monthly_usd = 350 where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'the owner overrides the monthly value');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set status = 'lost' where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a salesperson cannot move a confirmed win');
+select test.expect($$update public.scout_prospects set offers = '{ads}' where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'but can still fix its offers');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set status = 'lost' where id = '00000000-0000-0000-0000-0000000005b1'$$, -1, 'a manager cannot move a confirmed win');
+select test.expect($$select * from public.scout_stage_moves where prospect_id = '00000000-0000-0000-0000-0000000005b1'$$, 2, 'a manager reads every stage change');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.scout_prospects set status = 'proposal' where id = '00000000-0000-0000-0000-0000000005b1'$$, 1, 'the owner can move a confirmed win back');
+select test.expect($$select * from public.scout_prospects where id = '00000000-0000-0000-0000-0000000005b1' and won_confirmed_at is null and won_confirmed_by is null$$, 1, 'leaving Won clears the confirmation');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect('select * from public.scout_stage_moves', 0, 'developers read no stage changes');
+select test.expect($$update public.scout_prospects set status = 'talked'$$, 0, 'developers move no cards');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal1"}';
+select test.expect('select * from public.scout_stage_moves', 0, 'sales without two-factor reads no stage changes');
 commit;
 
 -- ---------------------------------------------------------------------------

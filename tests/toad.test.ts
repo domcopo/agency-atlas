@@ -373,6 +373,7 @@ const lead = (id: string, assigned: string | null, extra: Partial<SalesLead> = {
 const prospect = (id: string, assignedTo: string | null, status: Prospect["status"] = "new"): Prospect => ({
   id, name: `Prospect ${id} (fictional)`, website: "https://example.com", category: "Roofer", address: "1 Main St", town: "Sampletown", lat: 1, lng: 1,
   mapsUrl: null, rating: 4.5, reviews: 10, signals: {} as Prospect["signals"], score: 70, reasons: ["No website"], angle: "website", status, assignedTo, nextOkOn: null, runId: null, createdAt: "2026-11-20",
+  county: null, offers: [], monthlyOverrideUsd: null, nextFollowUp: null, wonConfirmed: false,
 });
 
 describe("a salesperson's BizToad sees only their own leads", () => {
