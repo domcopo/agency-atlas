@@ -1,3 +1,5 @@
+> Status note (2026-11-28): this is a plan only, not built or approved. The migration number in it (0036) is out of date: 0036 is role guides. Next free number: 0043 (confirm before claiming).
+
 # Plan: Email & Lead Generator (a small section in Sales)
 
 Status: **PLAN ONLY, 2026-11-25. Nothing built. Waiting for the owner's answers and approval (CLAUDE.md rule 8).**

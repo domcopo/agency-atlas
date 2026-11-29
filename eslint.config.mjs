@@ -14,5 +14,6 @@ export default defineConfig([
       "no-new-func": "error",
     },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "coverage/**", "next-env.d.ts"]),
+  // .claude/worktrees: other Claude Code sessions' copies of this project (each lints itself).
+  globalIgnores([".next/**", "out/**", "build/**", "coverage/**", "next-env.d.ts", ".claude/**"]),
 ]);
