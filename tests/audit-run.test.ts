@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parseAdsIntake, type AdsIntake } from "@/lib/audit/ads";
 import { buildAuditConfig, parseIntake, type AuditIntake } from "@/lib/audit/intake";
 import { parseAdsResults, parseSeoResults } from "@/lib/audit/results";
-import { areaVolume, type VolumeRow, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, readWinners, searchWinners, moneyKeywords, planAdsRun, planSeoRun, readMaps, readSerp, readVolume, RUN_RULES, samePlace, seoMoneyTerms, seoUniverse, whoRanksMissing } from "@/lib/audit/run";
+import { areaVolume, ceilingCount, type VolumeRow, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, readWinners, searchWinners, moneyKeywords, planAdsRun, planSeoRun, readMaps, readSerp, readVolume, RUN_RULES, samePlace, seoMoneyTerms, seoUniverse, whoRanksMissing } from "@/lib/audit/run";
 import { modelSite } from "@/lib/audit/depth";
 import { nearbyTowns } from "@/lib/audit/places-list";
 import type { DfsAnswer } from "@/lib/audit/sources/dataforseo";
@@ -727,6 +727,15 @@ describe("D5a: the ceiling (US counts, every phrasing), with the floor beside it
     expect(r.data.stateSearches?.value).toBe(90);
   });
 
+  it("a search mostly typed somewhere else keeps the state's count (a same-name town far away)", () => {
+    expect(ceilingCount(null, 50, false)).toBeNull(); // "… greenville": Greenville SC, not this area
+    expect(ceilingCount(5, 50, false)).toBe(5);
+    expect(ceilingCount(10, 40, false)).toBe(40); // mostly here; people elsewhere search it too
+    expect(ceilingCount(null, 20, false)).toBe(20); // too small to tell
+    expect(ceilingCount(0, 90, true)).toBe(90); // names the state: always this area's
+    expect(ceilingCount(null, null, true)).toBeNull();
+  });
+
   it("no ceiling answer = the old state counts, and no ceiling label", () => {
     const old = buildSeoBlock(seoIntake, ["summary"], { answers: new Map([...answers].filter(([id]) => id !== "volume:ceiling")), competitors: [], retrieved: TODAY, costUsd: 0.1, calls: 2, universe });
     expect((old.demand as { searches: number | null }[])[0]?.searches).toBe(10);
@@ -769,11 +778,12 @@ describe("D5b: competitors are the sites winning the searches", () => {
   it("the search list is the most searched place-named searches (no near me, no plain searches), US-wide", () => {
     const plan = planSeoRun(seoIntake, ["summary"]);
     const answers = new Map<string, DfsAnswer>([
-      ["volume", ans([{ keyword: "we buy houses arvada", search_volume: 10 }])],
-      ["volume:ceiling", ans([{ keyword: "we buy houses denver", search_volume: 70 }, { keyword: "we buy houses colorado", search_volume: 90 }])],
+      ["volume", ans([{ keyword: "we buy houses arvada", search_volume: 10 }, { keyword: "we buy houses denver", search_volume: 20 }])],
+      ["volume:ceiling", ans([{ keyword: "we buy houses denver", search_volume: 70 }, { keyword: "we buy houses colorado", search_volume: 90 }, { keyword: "sell my house fast arvada", search_volume: 300 }])],
     ]);
-    const l = plan.winners(answers, ["we buy houses", "we buy houses near me", "we buy houses arvada", "we buy houses denver", "we buy houses colorado"]);
+    const l = plan.winners(answers, ["we buy houses", "we buy houses near me", "we buy houses arvada", "we buy houses denver", "we buy houses colorado", "sell my house fast arvada"]);
     expect(l?.path).toBe("/v3/dataforseo_labs/google/serp_competitors/live");
+    // "sell my house fast arvada": 300 US-wide, none in the state = typed somewhere else; left out.
     expect(l?.task).toMatchObject({ keywords: ["we buy houses colorado", "we buy houses denver", "we buy houses arvada"], location_code: 2840 });
     expect(plan.winners(new Map(), ["we buy houses near me"])).toBeNull();
   });

@@ -1,6 +1,6 @@
 // Page 1: headline numbers, search-visit leaderboard, and the headline.
 
-import { addressableClicks, adsEquivalent, avgMapsRank, ORGANIC_CLICK_SHARE, goalScenario, packCityPresence, packPresence, clientSite, leaderboard, localDemand, revenueFromVisits, revenueScenarios, totalVisits, weightedCpc } from "@/lib/audit/compute";
+import { addressableClicks, adsEquivalent, semrushShown, avgMapsRank, ORGANIC_CLICK_SHARE, goalScenario, packCityPresence, packPresence, clientSite, leaderboard, localDemand, revenueFromVisits, revenueScenarios, totalVisits, weightedCpc } from "@/lib/audit/compute";
 import type { AuditPageProps } from "../Slide";
 import { fmtDate, fmtNum, fmtPct, fmtUsd } from "@/lib/audit/format";
 import { BasisTag, ModelTag } from "../Bits";
@@ -50,7 +50,7 @@ export function SummaryPage({ bundle, pageNo, pageCount }: AuditPageProps) {
             ? {
                 value: fmtNum(demand),
                 label: "Searches / month in this market",
-                detail: `Every way people search for it, in every town within ${data.nearbyMiles ?? 45} miles + statewide, Google's US counts (the ceiling)${data.floorSearches !== undefined ? `. From people located here only: ${fmtNum(data.floorSearches)}` : ""}`,
+                detail: `All phrasings, every town within ${data.nearbyMiles ?? 45} mi + statewide; Google's US counts (ceiling)${data.floorSearches !== undefined ? `. Located here: ${fmtNum(data.floorSearches)}` : ""}`,
               }
             : { value: fmtNum(demand), label: "Local searches / month", detail: data.areaShare ? `Every town within ${data.areaShare.miles} miles + searches naming no town (population share, approx.), each counted once` : data.nearbySearches ? `Near-me, home-town and every town within ${data.nearbyMiles ?? 30} miles, each search counted once` : data.homeTownSearches ? "Near-me + plain home-town searches + every market's own, added once" : "Near-me + every market's own searches, added once" },
           {
@@ -89,13 +89,13 @@ export function SummaryPage({ bundle, pageNo, pageCount }: AuditPageProps) {
           <h3>Search-visit leaderboard: est. monthly visits from Google</h3>
           <Leaderboard
             rows={board}
-            showSemrush={config.modules.semrush}
+            showSemrush={semrushShown(config, data)}
             goal={goal && goalVisits !== null ? { label: `${short}: ${goal.months}-month goal`, visits: goalVisits, revenueMo: revenueFromVisits(config, goalVisits) } : undefined}
           />
           <p className="audit-note" style={{ marginTop: 6 }}>
             {board.some((r) => r.visits === null) ? "Rows with no number weren't measured (DataForSEO had no answer), so they aren't ranked. " : ""}
             Visits = organic + local-pack estimates (search only, not total website traffic){data.visitsScope === "national" ? "; each site's US-wide total, not this area only" : ""}.
-            {config.modules.semrush ? " Semrush figures shown beside, not merged." : " Semrush was not run."}
+            {semrushShown(config, data) ? " Semrush figures shown beside, not merged." : config.modules.semrush ? " Semrush gave no figures this run." : " Semrush was not run."}
             {rate ? (
               <>
                 {" "}

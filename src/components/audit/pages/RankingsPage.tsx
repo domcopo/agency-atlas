@@ -12,7 +12,7 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
   const hqName = config.markets.find((m) => m.hq)?.name ?? "the home town";
   const all = data.demand.map((d) => ({ label: names.get(d.marketId)?.name ?? d.marketId, fig: d.searches, highlight: names.get(d.marketId)?.hq }));
   // Many markets: show the biggest by name and add the rest up in one row (computed, never guessed).
-  const MAX_ROWS = 9;
+  const MAX_ROWS = 8;
   const sorted = [...all].sort((a, b) => (b.fig.value ?? -1) - (a.fig.value ?? -1));
   const shown = all.length > MAX_ROWS ? sorted.slice(0, MAX_ROWS - 1) : all;
   const rest = all.length > MAX_ROWS ? sorted.slice(MAX_ROWS - 1) : [];
@@ -37,8 +37,8 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
         ]
       : []),
   ];
-  // At most 10 rows fit beside the demand bars; rows with a search figure come first.
-  const MAX_MONEY_ROWS = 10;
+  // At most 8 rows fit beside the demand bars; rows with a search figure come first.
+  const MAX_MONEY_ROWS = 8;
   const allMoney = data.keywords.filter((k) => k.money && k.positionsChecked !== false);
   const money = [...allMoney.filter((k) => k.volume.value !== null), ...allMoney.filter((k) => k.volume.value === null)].slice(0, MAX_MONEY_ROWS);
   const moreMoney = allMoney.length - money.length;
@@ -55,7 +55,7 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
           <DemandBars rows={bars} />
           <p className="audit-note">
             Each market counted once. Markets with no figure show “not found”; they are left out of totals, never guessed.
-            {data.volumeBasis === "ceiling" ? " Searches naming a place: every US search for it (Google, all variants), the most it can be." : ""}
+            {data.volumeBasis === "ceiling" ? " Place-named searches: Google's US counts, all phrasings (the ceiling)." : ""}
             {area
               ? ` Approx. = US searches × ${(area.share * 100).toFixed(2)}% (the ${area.population.toLocaleString("en-US")} people in ${area.counties} ${area.counties === 1 ? "county" : "counties"} within ${area.miles} miles, US Census 2024), used where it is above Google's figure for ${hqName} alone; a population-adjusted approximation.`
               : ""}

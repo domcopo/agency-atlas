@@ -1,6 +1,7 @@
 // Page 4: top competitors (traffic, rankings, authority, reviews) + keyword matrix.
 
 import type { AuditPageProps } from "../Slide";
+import { semrushShown } from "@/lib/audit/compute";
 import { shortLabels } from "@/lib/audit/format";
 import { CompetitorTable } from "../CompetitorTable";
 import { PositionMatrix } from "../PositionMatrix";
@@ -25,7 +26,7 @@ export function CompetitorsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
   return (
     <Slide bundle={bundle} page={pageNo ?? 4} pageCount={pageCount} title={`Top ${config.competitors.length} competitors`} aside="traffic · rankings · authority · reviews">
       <div className="audit-card">
-        <CompetitorTable rows={rows} showSemrush={config.modules.semrush} local={data.visitsScope === "local"} />
+        <CompetitorTable rows={rows} showSemrush={semrushShown(config, data)} local={data.visitsScope === "local"} />
         <p className="audit-note">
           Pack: — = checked, not in the local 3-pack. Visits are search-only estimates, not total website traffic.
           {data.visitsScope === "local" ? " Local visits = each local ranking × its monthly searches × the usual click share for that spot (a model). Positioned for = searches where it holds a top-10 spot. Traffic value = those visits priced as Google Ads clicks (a model, not revenue). Brand searches are US-wide." : ""}{" "}

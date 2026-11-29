@@ -34,7 +34,11 @@ export function fmtDate(iso: string): string {
  * two names would start the same ("Summit Ridge" vs "Summit Valley").
  */
 export function shortLabels(names: string[]): string[] {
-  const words = names.map((n) => n.replace(/\s*\((sample|fictional)\)$/i, "").split(/\s+/).filter(Boolean));
+  // A website as the name ("greenvillehomebuyers.com") becomes its main part, at most 14 letters,
+  // so table headings stay one line.
+  const site = (n: string) => (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(n) ? n.replace(/^(www|call|go|get)\./i, "").split(".")[0]! : n);
+  const cut = (n: string) => (n.length > 14 ? `${n.slice(0, 13)}…` : n);
+  const words = names.map((n) => site(n.replace(/\s*\((sample|fictional)\)$/i, "")).split(/\s+/).filter(Boolean).map(cut));
   const take = words.map(() => 1);
   for (let round = 0; round < 4; round++) {
     const labels = words.map((w, i) => w.slice(0, take[i]).join(" "));

@@ -20,6 +20,11 @@ export function usesAssumptions(config: AuditConfig): boolean {
   );
 }
 
+/** Semrush columns are drawn only when Semrush was on AND gave at least one figure (a refused key drew a column of "not found"). */
+export function semrushShown(config: { modules: { semrush: boolean } }, data: { sites: { semrushVisits?: Fig }[] }): boolean {
+  return config.modules.semrush && data.sites.some((s) => s.semrushVisits?.value !== null && s.semrushVisits?.value !== undefined);
+}
+
 /** Sum of the figures that were found; null when none were. */
 export function sumFound(figs: Fig[]): number | null {
   const found = figs.filter((f) => f.value !== null);

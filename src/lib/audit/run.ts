@@ -30,6 +30,20 @@ import { placeState } from "./places";
 import type { AuditSectionId } from "./sections";
 import type { DfsAnswer, DfsPath } from "./sources/dataforseo";
 
+/**
+ * The ceiling count for one search (D5a): the larger of the state's and the US count, unless
+ * most of the US searches clearly come from somewhere else. "we buy houses in greenville" was 50
+ * US-wide and nothing in Ohio: that is Greenville, SC, not Greenville, PA near Youngstown. A
+ * search that names the state is always this area's. Small counts (20 or less) can't tell.
+ */
+export function ceilingCount(state: number | null, us: number | null, namesState: boolean): number | null {
+  if (state === null && us === null) return null;
+  const s = state ?? 0;
+  const u = us ?? 0;
+  if (!namesState && u > 20 && u > s * 5) return state;
+  return Math.max(s, u);
+}
+
 /** Worst-case price per lookup in dollars (DataForSEO reports the real cost; these are deliberately high). */
 export const DFS_PRICE: Record<DfsPath, number> = {
   "/v3/keywords_data/google_ads/search_volume/live": 0.1,
@@ -248,8 +262,11 @@ export function planSeoRun(intake: AuditIntake, sections: readonly AuditSectionI
   const winners = (answers: Map<string, DfsAnswer>, universe: string[]): Lookup | null => {
     const state = readVolume(answers.get("volume"));
     const us = readVolume(answers.get("volume:ceiling"));
-    const best = (k: string) => Math.max(state.get(k)?.searches ?? 0, us.get(k)?.searches ?? 0);
-    const local = universe.filter((k) => !` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state));
+    const stateWord = ` ${stateName(intake.state).toLowerCase()} `;
+    const best = (k: string) => ceilingCount(state.get(k)?.searches ?? null, us.get(k)?.searches ?? null, ` ${k} `.includes(stateWord)) ?? 0;
+    // Searches mostly typed somewhere else (a same-name town far away) would find that town's winners.
+    const elsewhere = (k: string) => (us.get(k)?.searches ?? 0) > 20 && best(k) < (us.get(k)?.searches ?? 0);
+    const local = universe.filter((k) => !` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state) && !elsewhere(k));
     const keywords = [...local].sort((a, b) => best(b) - best(a)).slice(0, RUN_RULES.winnerSearches);
     return keywords.length ? { id: "winners", step: "Competitors", path: "/v3/dataforseo_labs/google/serp_competitors/live", task: { keywords, location_code: US, language_code: "en", item_types: ["organic"], limit: 30 } } : null;
   };
@@ -628,11 +645,8 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
   const ceilVolume = readVolume(run.answers.get("volume:ceiling"));
   const hasCeiling = ceilVolume.size > 0;
   const floorOf = (k: string) => volume.get(k)?.searches ?? null;
-  const searches = (k: string): number | null => {
-    const a = floorOf(k);
-    const b = ceilVolume.get(k)?.searches ?? null;
-    return a === null && b === null ? null : Math.max(a ?? 0, b ?? 0);
-  };
+  const stateWordIn = ` ${stateName(intake.state).toLowerCase()} `;
+  const searches = (k: string): number | null => (hasCeiling ? ceilingCount(floorOf(k), ceilVolume.get(k)?.searches ?? null, ` ${k} `.includes(stateWordIn)) : floorOf(k));
   const cpc = (k: string) => volume.get(k)?.cpc ?? ceilVolume.get(k)?.cpc ?? null;
 
   // Each site's local rankings → the click-through model (D1). No answer = numbers "not found".
