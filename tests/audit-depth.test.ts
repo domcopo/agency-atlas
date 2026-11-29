@@ -2,7 +2,7 @@
 // model, homepage check. Pure functions; every business and number here is fictional (.example).
 
 import { describe, expect, it } from "vitest";
-import { auditMarkets, buildUniverse, ctr, DEPTH_RULES, groupOf, isLocal, localPattern, marketOf, modelSite, namesOtherPlace, namesOtherState, nearbyMarkets, onTopic, pathOtherState, searchGroup, variantKey, readInspection, readRanked, readSuggestions, topicOf, topicPattern } from "@/lib/audit/depth";
+import { auditMarkets, buildUniverse, ctr, phraseFamilies, DEPTH_RULES, groupOf, isLocal, localPattern, marketOf, modelSite, namesOtherPlace, namesOtherState, nearbyMarkets, onTopic, pathOtherState, searchGroup, variantKey, readInspection, readRanked, readSuggestions, topicOf, topicPattern } from "@/lib/audit/depth";
 import { goalScenario } from "@/lib/audit/compute";
 
 const markets = auditMarkets("Denver", ["Arvada", "Lakewood", "Jefferson County"], "CO");
@@ -87,10 +87,23 @@ describe("keyword universe", () => {
     expect(suggestions[0]).toMatchObject({ usVolume: 900, difficulty: 22, intent: "commercial" });
   });
 
-  it("seeds first, then seed × town, then local suggestions by volume; no how-to, brand or other towns", () => {
+  it("seeds first, then seed × town (+ the state), the state, near me, then local suggestions by volume; no how-to, brand or other towns", () => {
     const u = buildUniverse(["we buy houses"], markets, "CO", suggestions);
     expect(u.slice(0, 5)).toEqual(["we buy houses", "we buy houses denver", "we buy houses arvada", "we buy houses lakewood", "we buy houses jefferson county"]);
-    expect(u.slice(5)).toEqual(["sell my house fast denver", "cash buyers arvada"]);
+    // Google counts "… denver" and "… denver colorado" separately, so both are asked for (counties aren't typed with the state).
+    expect(u.slice(5, 10)).toEqual(["we buy houses denver colorado", "we buy houses arvada colorado", "we buy houses lakewood colorado", "we buy houses colorado", "we buy houses near me"]);
+    expect(u.slice(10)).toEqual(["sell my house fast denver", "cash buyers arvada"]);
+  });
+
+  it("every phrasing × every town, then the nearby towns last", () => {
+    const m = [...markets, ...nearbyMarkets(["Golden"], markets, "CO")];
+    const u = buildUniverse(["we buy houses"], m, "CO", [], [], undefined, ["we buy houses", "sell my house fast"]);
+    expect(u).toContain("sell my house fast arvada");
+    expect(u).toContain("sell my house fast denver colorado");
+    expect(u).toContain("sell my house fast colorado");
+    expect(u.slice(-2)).toEqual(["we buy houses golden", "sell my house fast golden"]);
+    expect(phraseFamilies("Real estate investor", ["We buy houses"])).toContain("cash home buyers");
+    expect(phraseFamilies("Plumber", ["Drain cleaning"])).toEqual([]);
   });
 
   it("deduplicates and stops at the cap", () => {
@@ -232,7 +245,7 @@ describe("one count per group of word-order variants", () => {
   it("the universe keeps only the first (most searched) of each group", () => {
     const m = auditMarkets("Cleveland", [], "OH");
     const sug = ["car rental near me", "near me car rental", "car rental in near me", "cheap car rental near me"].map((keyword, i) => ({ keyword, usVolume: 100 - i, difficulty: null, intent: null }));
-    expect(buildUniverse(["car rental"], m, "OH", sug)).toEqual(["car rental", "car rental cleveland", "car rental near me", "cheap car rental near me"]);
+    expect(buildUniverse(["car rental"], m, "OH", sug)).toEqual(["car rental", "car rental cleveland", "car rental cleveland ohio", "car rental ohio", "car rental near me", "cheap car rental near me"]);
   });
 
   it("town pages of another state aren't shown as built for this area", () => {

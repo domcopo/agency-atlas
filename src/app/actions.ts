@@ -97,7 +97,7 @@ import { parseSections } from "@/lib/audit/sections";
 import { parseAdsIntake, parseAdsPlans, parseAdsSections } from "@/lib/audit/ads";
 import { areaShare, checkPlaces, farTownInDomain, nearbyTowns, placeBookFor, placePosition, statePlaces, type NearbyTown, type PlaceCheck } from "@/lib/audit/places-list";
 import { extractResultsBlock, parseAdsResults, parseSeoResults, type ResultsSummary } from "@/lib/audit/results";
-import { adsMoneyTerms, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, planAdsRun, planSeoRun, readBidders, readMaps, readPlace, readSerp, RUN_RULES, seoMoneyTerms, seoUniverse, whoRanksMissing, type Lookup } from "@/lib/audit/run";
+import { adsMoneyTerms, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, planAdsRun, planSeoRun, readBidders, readMaps, readPlace, readSerp, readWinners, RUN_RULES, searchWinners, seoMoneyTerms, seoUniverse, whoRanksMissing, type Lookup } from "@/lib/audit/run";
 import { DfsError, dfsLookup, isDataForSeoConfigured, type DfsAnswer } from "@/lib/audit/sources/dataforseo";
 import { heatCentre, heatmapBlock, heatmapId, heatPendingOf, heatShape, LEADSNAP_RULES, planGrid, readHeatmap, readLeaders, reusableHeatmap, withHeatmap } from "@/lib/audit/leadsnap";
 import { createHeatmap, getHeatmap, getHeatmapCompetitors, isLeadSnapConfigured, LeadSnapError, listRecentHeatmaps } from "@/lib/audit/sources/leadsnap";
@@ -3808,12 +3808,19 @@ async function runAuditInBackground(runId: string, audit: SavedAudit, stepLabels
       startHeat(answers.get("maps:area"));
       const universe = seoUniverse(intake, answers, plan.seeds.length, area);
       await runLookups(plan.second(universe));
+      // D5b: who wins the most searched place-named searches (competitors are taken from these first).
+      const winnersLookup = intake.competitors.length ? null : plan.winners(answers, universe);
+      if (winnersLookup) await runLookups([winnersLookup]);
       const serps = seoMoneyTerms(intake).map((_, i) => readSerp(answers.get(`serp:${i}`)));
       // The town-by-town searches count too, so one failed search can't leave the audit with no competitors.
       const packSerps = plan.first.filter((l) => l.id.startsWith("pack:")).map((l) => readSerp(answers.get(l.id)));
+      const farAway = (x: string | null) => !!x && farTownInDomain(x, intake.state, intake.hqTown, intake.radiusMiles ?? INTAKE_DEFAULTS.radiusMiles) !== null;
       const competitors = intake.competitors.length
         ? intake.competitors.map((c) => ({ domain: c.domain, name: c.name, town: c.town ?? intake.hqTown }))
-        : findCompetitors([...serps, ...packSerps], intake.domain, RUN_RULES.competitors, readMaps(answers.get("maps:area")), (d, name) => [d, name].some((x) => !!x && farTownInDomain(x, intake.state, intake.hqTown, intake.radiusMiles ?? INTAKE_DEFAULTS.radiusMiles) !== null)).map((c) => ({ domain: c.domain, name: c.name ?? c.domain, town: intake.hqTown }));
+        : mergeCompetitors(
+            searchWinners(readWinners(answers.get("winners")), intake.domain, farAway),
+            findCompetitors([...serps, ...packSerps], intake.domain, RUN_RULES.competitors, readMaps(answers.get("maps:area")), (d, name) => farAway(d) || farAway(name)),
+          ).map((c) => ({ domain: c.domain, name: c.name ?? c.domain, town: intake.hqTown }));
       const sites = [{ domain: intake.domain, name: intake.company }, ...competitors.map((c) => ({ domain: c.domain, name: c.name }))];
       const brandLookup = plan.brand(sites.map((x) => x.name));
       await runLookups([...sites.flatMap((x, n) => plan.perSite(x.domain, x.name, n === 0)), ...(brandLookup ? [brandLookup] : [])]);

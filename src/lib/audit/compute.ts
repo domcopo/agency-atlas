@@ -28,7 +28,7 @@ export function sumFound(figs: Fig[]): number | null {
 
 /** Local searches/month: "near me" + the home town's plain searches + every market's own searches. */
 export function localDemand(data: AuditData): number | null {
-  const extra = [data.homeTownSearches, data.nearbySearches, data.situationSearches].filter((f): f is NonNullable<typeof f> => !!f);
+  const extra = [data.homeTownSearches, data.nearbySearches, data.situationSearches, data.stateSearches].filter((f): f is NonNullable<typeof f> => !!f);
   return sumFound([data.nearMeSearches, ...extra, ...data.demand.map((d) => d.searches)]);
 }
 

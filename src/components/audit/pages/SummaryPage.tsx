@@ -46,7 +46,13 @@ export function SummaryPage({ bundle, pageNo, pageCount }: AuditPageProps) {
     >
       <KpiCards
         items={[
-          { value: fmtNum(demand), label: "Local searches / month", detail: data.areaShare ? `Every town within ${data.areaShare.miles} miles + searches naming no town (population share, approx.), each counted once` : data.nearbySearches ? `Near-me, home-town and every town within ${data.nearbyMiles ?? 30} miles, each search counted once` : data.homeTownSearches ? "Near-me + plain home-town searches + every market's own, added once" : "Near-me + every market's own searches, added once" },
+          data.volumeBasis === "ceiling"
+            ? {
+                value: fmtNum(demand),
+                label: "Searches / month in this market",
+                detail: `Every way people search for it, in every town within ${data.nearbyMiles ?? 45} miles + statewide, Google's US counts (the ceiling)${data.floorSearches !== undefined ? `. From people located here only: ${fmtNum(data.floorSearches)}` : ""}`,
+              }
+            : { value: fmtNum(demand), label: "Local searches / month", detail: data.areaShare ? `Every town within ${data.areaShare.miles} miles + searches naming no town (population share, approx.), each counted once` : data.nearbySearches ? `Near-me, home-town and every town within ${data.nearbyMiles ?? 30} miles, each search counted once` : data.homeTownSearches ? "Near-me + plain home-town searches + every market's own, added once" : "Near-me + every market's own searches, added once" },
           {
             value: fmtNum(addressableClicks(demand)),
             label: "Addressable organic clicks / month",

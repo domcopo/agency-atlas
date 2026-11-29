@@ -1210,6 +1210,8 @@ describe("DataForSEO read-only lookups (approved 2026-11-25, docs/AUDIT_RUN_PLAN
         "/v3/dataforseo_labs/google/keyword_suggestions/live",
         "/v3/dataforseo_labs/google/ranked_keywords/live",
         "/v3/on_page/instant_pages",
+        // D5b (approved 2026-11-28, docs/AUDIT_CEILING_PLAN.md)
+        "/v3/dataforseo_labs/google/serp_competitors/live",
       ].sort(),
     );
     // Every lookup is a "live" (answer-now) one. instant_pages is DataForSEO's one-page live check

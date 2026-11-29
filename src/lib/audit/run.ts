@@ -7,7 +7,7 @@
 import type { AdsIntake, AdsSectionId } from "./ads";
 import { stateName } from "./geo";
 import { INTAKE_DEFAULTS, normalizeDomain, type AuditIntake } from "./intake";
-import { auditMarkets, buildUniverse, DEPTH_RULES, groupOf, PACK_CTR, situationSearches, isLocal, localPattern, onTopic, marketOf, modelSite, nearbyMarkets, readInspection, readRanked, readSuggestions, topicOf, topicPattern, type Market } from "./depth";
+import { auditMarkets, buildUniverse, DEPTH_RULES, groupOf, PACK_CTR, phraseFamilies, searchGroup, situationSearches, isLocal, localPattern, onTopic, marketOf, modelSite, nearbyMarkets, readInspection, readRanked, readSuggestions, topicOf, topicPattern, type Market } from "./depth";
 
 /**
  * The places around an audit, looked up by the caller (the place list is server data and
@@ -41,6 +41,7 @@ export const DFS_PRICE: Record<DfsPath, number> = {
   "/v3/dataforseo_labs/google/keyword_suggestions/live": 0.07, // $0.01 + $0.0001 per row (500)
   "/v3/dataforseo_labs/google/ranked_keywords/live": 0.12, // $0.01 + $0.0001 per row (1,000)
   "/v3/on_page/instant_pages": 0.01,
+  "/v3/dataforseo_labs/google/serp_competitors/live": 0.05, // $0.01 + $0.0001 per row (30), generous
 };
 
 export const RUN_RULES = {
@@ -52,6 +53,15 @@ export const RUN_RULES = {
   /** Cities whose local 3-pack is checked for the heat map. */
   packCities: 12,
   serpDepth: 20,
+  /** Competitors taken from the sites winning the search list (D5b); the rest come from Google Maps. */
+  searchWinners: 3,
+  /** Search list sent to find them (the most searched place-named searches). */
+  winnerSearches: 200,
+  /**
+   * National companies and lead sites: they show up everywhere, so the agency's audits track them
+   * apart from the local operators a prospect really competes with. Never picked as competitors.
+   */
+  nationals: ["houzeo.com", "listwithclever.com", "homevestors.com", "webuyuglyhouses.com", "webuyhouses.com", "sundae.com", "sellmyhousefast.com", "expressoffers.com", "homego.com", "webuyhousesfast.com", "ibuyer.com", "homeadvisor.com", "angi.com", "thumbtack.com", "nerdwallet.com"],
   /** Big directories are never "competitors". */
   directories: ["yelp.com", "angi.com", "angieslist.com", "homeadvisor.com", "thumbtack.com", "bbb.org", "yellowpages.com", "facebook.com", "nextdoor.com", "houzz.com", "reddit.com", "google.com", "zillow.com", "realtor.com", "porch.com", "mapquest.com", "manta.com", "instagram.com", "linkedin.com", "youtube.com", "wikipedia.org", "indeed.com", "craigslist.org", "expertise.com", "bark.com", "trustpilot.com", "x.com", "twitter.com", "tiktok.com", "homelight.com", "opendoor.com", "offerpad.com", "redfin.com", "trulia.com", "homes.com", "homeguide.com", "fixr.com", "forbes.com", "bankrate.com", "investopedia.com", "nerdwallet.com", "quora.com", "apartments.com", "biggerpockets.com", "yahoo.com", "bing.com", "expedia.com", "kayak.com", "priceline.com", "booking.com", "tripadvisor.com", "orbitz.com", "travelocity.com", "hotwire.com", "cheaptickets.com", "momondo.com", "skyscanner.com", "rentalcars.com", "carrentals.com", "discovercars.com", "easyterra.com", "autoslash.com", "turo.com", "getaround.com", "costcotravel.com", "realestatebees.com", "fastexpert.com", "clever.com", "entrepreneur.com", "inc.com", "medium.com", "nar.realtor", "dealrun.ai"],
   /** Towns inside the market radius searched per audit (closest first). */
@@ -131,6 +141,7 @@ export function moneyKeywords(services: string[], cities: string[], state = ""):
 
 // Blogs ("blog.…") are articles, not businesses competing for the job.
 const isDirectory = (d: string) => d.startsWith("blog.") || RUN_RULES.directories.some((x) => d === x || d.endsWith(`.${x}`));
+const isNational = (d: string) => RUN_RULES.nationals.some((x) => d === x || d.endsWith(`.${x}`));
 
 // ---------------------------------------------------------------------------
 // SEO: the plan
@@ -145,6 +156,8 @@ export interface SeoPlan {
   perSite: (domain: string, name: string | null, business: boolean) => Lookup[];
   /** How often each business is searched by name (US). */
   brand: (names: string[]) => Lookup | null;
+  /** Once counts are in (D5b): which websites win the most searched place-named searches. */
+  winners: (answers: Map<string, DfsAnswer>, universe: string[]) => Lookup | null;
   /** Once rankings are in: state counts for local searches the sites rank for that weren't counted yet. */
   rankedVolume: (answers: Map<string, DfsAnswer>, domains: string[], universe: string[]) => Lookup | null;
   seeds: string[];
@@ -192,6 +205,10 @@ export function planSeoRun(intake: AuditIntake, sections: readonly AuditSectionI
     // The same searches US-wide: × the area's share of the US population they become an
     // approximate count for the whole area (Google's home-town figure covers one town only).
     if (near.length && area?.share) list.push({ id: "volume:us", step: "Searches per city", path: "/v3/keywords_data/google_ads/search_volume/live", task: { keywords: near, location_code: US, language_code: "en" } });
+    // The ceiling (D5a): every search counted by everyone in the US who types it, the way the
+    // agency's own audits count (a US database). A search naming a town here is typed mostly by
+    // people around it, so this is the most it can be; the state count stays as the floor.
+    list.push({ id: "volume:ceiling", step: "Searches per city", path: "/v3/keywords_data/google_ads/search_volume/live", task: { keywords: universe.slice(0, 1000), location_code: US, language_code: "en" } });
     if (on.has("keywords")) list.push({ id: "difficulty", step: "Keyword difficulty", path: "/v3/dataforseo_labs/google/bulk_keyword_difficulty/live", task: { keywords: universe.slice(0, 1000), location_code: US, language_code: "en" } });
     return list;
   };
@@ -228,15 +245,24 @@ export function planSeoRun(intake: AuditIntake, sections: readonly AuditSectionI
     const keywords = [...best].sort((a, b) => b[1] - a[1]).slice(0, 1000).map(([k]) => k);
     return keywords.length ? { id: "volume:ranked", step: "Competitors", path: "/v3/keywords_data/google_ads/search_volume/live", task: { keywords, location_name: stateLocation(intake.state), language_code: "en" } } : null;
   };
+  const winners = (answers: Map<string, DfsAnswer>, universe: string[]): Lookup | null => {
+    const state = readVolume(answers.get("volume"));
+    const us = readVolume(answers.get("volume:ceiling"));
+    const best = (k: string) => Math.max(state.get(k)?.searches ?? 0, us.get(k)?.searches ?? 0);
+    const local = universe.filter((k) => !` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state));
+    const keywords = [...local].sort((a, b) => best(b) - best(a)).slice(0, RUN_RULES.winnerSearches);
+    return keywords.length ? { id: "winners", step: "Competitors", path: "/v3/dataforseo_labs/google/serp_competitors/live", task: { keywords, location_code: US, language_code: "en", item_types: ["organic"], limit: 30 } } : null;
+  };
   const sitesWorstCase = 1 + RUN_RULES.competitors;
   const estimateUsd = round2(
     first.reduce((sum, l) => sum + DFS_PRICE[l.path], 0) +
-      DFS_PRICE["/v3/keywords_data/google_ads/search_volume/live"] * 4 + // state counts, home-town near me, ranked searches, brand searches
+      DFS_PRICE["/v3/keywords_data/google_ads/search_volume/live"] * 6 + // state counts, home-town near me, US plain, US ceiling, ranked searches, brand searches
       (on.has("keywords") ? DFS_PRICE["/v3/dataforseo_labs/google/bulk_keyword_difficulty/live"] : 0) +
       sitesWorstCase * (DFS_PRICE["/v3/dataforseo_labs/google/ranked_keywords/live"] + DFS_PRICE["/v3/serp/google/maps/live/advanced"]) +
-      DFS_PRICE["/v3/on_page/instant_pages"],
+      DFS_PRICE["/v3/on_page/instant_pages"] +
+      DFS_PRICE["/v3/dataforseo_labs/google/serp_competitors/live"],
   );
-  return { first, second, perSite, brand, rankedVolume, seeds, sitesWorstCase, estimateUsd };
+  return { first, second, perSite, brand, winners, rankedVolume, seeds, sitesWorstCase, estimateUsd };
 }
 
 /**
@@ -494,13 +520,13 @@ const shortName = (n: string | null | undefined) => (n ? n.split(/\s[|–—-]\s
 export function findCompetitors(serps: (SerpRead | null)[], business: string, limit: number = RUN_RULES.competitors, maps: MapPlace[] = [], namedFarAway: (domain: string, name: string | null) => boolean = () => false): { domain: string; name: string | null }[] {
   const score = new Map<string, { n: number; name: string | null }>();
   for (const m of maps) {
-    if (!m.domain || m.domain === business || isDirectory(m.domain)) continue;
+    if (!m.domain || m.domain === business || isDirectory(m.domain) || isNational(m.domain)) continue;
     score.set(m.domain, { n: (score.get(m.domain)?.n ?? 0) + (m.rank <= 3 ? 4 : m.rank <= 10 ? 2 : 1), name: score.get(m.domain)?.name ?? shortName(m.title) });
   }
   for (const s of serps) {
     if (!s) continue;
-    for (const p of s.pack) if (p.domain && p.domain !== business && !isDirectory(p.domain)) score.set(p.domain, { n: (score.get(p.domain)?.n ?? 0) + 3, name: p.title ?? score.get(p.domain)?.name ?? null });
-    for (const o of s.organic.filter((x) => x.rank <= 10)) if (o.domain !== business && !isDirectory(o.domain)) score.set(o.domain, { n: (score.get(o.domain)?.n ?? 0) + 1, name: score.get(o.domain)?.name ?? o.name ?? null });
+    for (const p of s.pack) if (p.domain && p.domain !== business && !isDirectory(p.domain) && !isNational(p.domain)) score.set(p.domain, { n: (score.get(p.domain)?.n ?? 0) + 3, name: p.title ?? score.get(p.domain)?.name ?? null });
+    for (const o of s.organic.filter((x) => x.rank <= 10)) if (o.domain !== business && !isDirectory(o.domain) && !isNational(o.domain)) score.set(o.domain, { n: (score.get(o.domain)?.n ?? 0) + 1, name: score.get(o.domain)?.name ?? o.name ?? null });
   }
   // A business with a Google Maps listing or a map-pack spot here comes first; sites seen only in
   // plain results (booking sites, guides) fill leftover places (a car rental audit got Expedia
@@ -514,6 +540,49 @@ export function findCompetitors(serps: (SerpRead | null)[], business: string, li
     .sort((a, b) => Number(local.has(b[0])) - Number(local.has(a[0])) || b[1].n - a[1].n || a[0].localeCompare(b[0]))
     .slice(0, limit)
     .map(([domain, v]) => ({ domain, name: shortName(v.name) }));
+}
+
+/** A website winning the search list (DataForSEO Labs "SERP competitors"); untrusted, read field by field. */
+export interface SearchWinner {
+  domain: string;
+  /** Estimated monthly visits from these searches (DataForSEO's model). */
+  etv: number;
+  avgPosition: number | null;
+  keywords: number;
+}
+
+export function readWinners(a: DfsAnswer | undefined): SearchWinner[] {
+  const out: SearchWinner[] = [];
+  for (const it of arr(obj(a?.result[0]).items)) {
+    const o = obj(it);
+    const domain = domainOf(o.domain);
+    const keywords = num(o.keywords_count);
+    if (!domain || keywords === null || keywords < 1 || out.some((w) => w.domain === domain)) continue;
+    const pos = num(o.avg_position);
+    out.push({ domain, etv: Math.max(0, num(o.etv) ?? 0), avgPosition: pos !== null && pos >= 1 && pos <= 100 ? pos : null, keywords: Math.round(keywords) });
+  }
+  return out;
+}
+
+/**
+ * The local operators winning the search list (D5b): not directories, national companies,
+ * the business itself, or a site named after a far-away town; page 1 or 2 on average. Most
+ * visits first, then most searches won.
+ */
+export function searchWinners(winners: SearchWinner[], business: string, namedFarAway: (domain: string) => boolean = () => false, limit: number = RUN_RULES.searchWinners): string[] {
+  return winners
+    .filter((w) => w.domain !== business && !isDirectory(w.domain) && !isNational(w.domain) && !namedFarAway(w.domain) && (w.avgPosition ?? 100) <= 20)
+    .sort((a, b) => b.etv - a.etv || b.keywords - a.keywords || a.domain.localeCompare(b.domain))
+    .slice(0, limit)
+    .map((w) => w.domain);
+}
+
+/** Search winners first, then Google Maps rivals, up to the limit, each once. */
+export function mergeCompetitors(winners: string[], maps: { domain: string; name: string | null }[], limit: number = RUN_RULES.competitors): { domain: string; name: string | null }[] {
+  const out: { domain: string; name: string | null }[] = [];
+  for (const d of winners) if (out.length < limit && !out.some((x) => x.domain === d)) out.push({ domain: d, name: maps.find((m) => m.domain === d)?.name ?? null });
+  for (const m of maps) if (out.length < limit && !out.some((x) => x.domain === m.domain)) out.push(m);
+  return out;
 }
 
 export interface SeoAnswers {
@@ -537,7 +606,7 @@ export function seoUniverse(intake: AuditIntake, answers: Map<string, DfsAnswer>
   const seeds = seedSearches(intake);
   const suggestions = Array.from({ length: seedCount }, (_, i) => readSuggestions(answers.get(`suggest:${i}`))).flat();
   const plain = moneyKeywords(intake.services, [intake.hqTown, ...intake.cities], intake.state).map((k) => k.keyword);
-  return buildUniverse(seeds, markets, intake.state, suggestions, [...plain, ...situationSearches(intake.niche, intake.services)], others);
+  return buildUniverse(seeds, markets, intake.state, suggestions, [...plain, ...situationSearches(intake.niche, intake.services)], others, phraseFamilies(intake.niche, intake.services));
 }
 
 export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSectionId[], run: SeoAnswers): Record<string, unknown> {
@@ -554,13 +623,22 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
   const money = seoMoneyTerms(intake);
   const serps = money.map((_, i) => readSerp(run.answers.get(`serp:${i}`)));
   const sites = [intake.domain, ...run.competitors.map((c) => c.domain)];
-  const searches = (k: string) => volume.get(k)?.searches ?? null;
-  const cpc = (k: string) => volume.get(k)?.cpc ?? null;
+  // D5a, the ceiling: the larger of the state's count and the US count for each search (a search
+  // naming a town here is typed mostly by people around it). The state's count is the floor.
+  const ceilVolume = readVolume(run.answers.get("volume:ceiling"));
+  const hasCeiling = ceilVolume.size > 0;
+  const floorOf = (k: string) => volume.get(k)?.searches ?? null;
+  const searches = (k: string): number | null => {
+    const a = floorOf(k);
+    const b = ceilVolume.get(k)?.searches ?? null;
+    return a === null && b === null ? null : Math.max(a ?? 0, b ?? 0);
+  };
+  const cpc = (k: string) => volume.get(k)?.cpc ?? ceilVolume.get(k)?.cpc ?? null;
 
   // Each site's local rankings → the click-through model (D1). No answer = numbers "not found".
   const topic = { ...topicOf([intake.niche, ...intake.services], markets), known: new Set(universe) };
-  // Once state counts exist, a search Google reports no count for gets 0 visits, never the US figure.
-  const counted = (k: string) => (volume.size ? (volume.get(k)?.searches ?? 0) : null);
+  // Once counts exist, a search Google reports no count for gets 0 visits (never a guess).
+  const counted = (k: string) => (volume.size || hasCeiling ? (searches(k) ?? 0) : null);
   const models = new Map(sites.filter((d) => run.answers.has(`ranked:${d}`)).map((d) => [d, modelSite(readRanked(run.answers.get(`ranked:${d}`), d), counted, cpc, markets, intake.state, others, topic, (k) => volume.get(k)?.twin ?? null)]));
 
   // Shown counts: "near me" and plain searches ("we buy houses") use the home town's figure (the
@@ -591,7 +669,19 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
     const r = t ? keep.get(t)! : k;
     twinsOf.set(r, [...(twinsOf.get(r) ?? []), k]);
   }
-  const once = universe.filter((k) => !twinKey(k) || kept.has(k));
+  // "… youngstown" and "… youngstown ohio" are counted separately by Google, so both count; but
+  // when they come back with the same figure they are one search reported twice (seen for
+  // Denver: "…", "… co" and "… colorado" all the same), counted once.
+  const sameGroup = new Set<string>();
+  const once = universe.filter((k) => {
+    if (twinKey(k) && !kept.has(k)) return false;
+    const v = shown(k);
+    if (v === null) return true;
+    const g = `${searchGroup(k, markets, intake.state)}|${v}`;
+    if (sameGroup.has(g)) return false;
+    sameGroup.add(g);
+    return true;
+  });
 
   const demand = cities.map((city) => {
     const known = once.filter((k) => marketOf(k, markets)?.label === city).map(searches).filter((v): v is number => typeof v === "number");
@@ -605,7 +695,16 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
   // Towns within ~30 miles that aren't the audit's own markets: their searches count as demand
   // too (the agency's audits cover a 30-mile radius), counted once each.
   const nearbyRows = once.filter((k) => marketOf(k, markets)?.nearby).map(searches).filter((v): v is number => typeof v === "number");
-  const ranked = [...once].sort((a, b) => (shown(b) ?? -1) - (shown(a) ?? -1)).slice(0, 200);
+  // Searches naming the state and no town ("we buy houses ohio"): sellers here type them too.
+  const stateWord = stateName(intake.state);
+  const stateRows = once.filter((k) => groupOf(k, markets, intake.state) === stateWord).map(searches).filter((v): v is number => typeof v === "number");
+  // The floor: the same searches counted only for people located here (Google's state count for
+  // searches naming a place; the home town's for the rest). Shown beside the ceiling.
+  const homeOnly = readVolume(run.answers.get("volume:near"));
+  const floorRows = once.map((k) => (fromHome(k) ? (homeOnly.get(k)?.searches ?? null) : floorOf(k))).filter((v): v is number => typeof v === "number");
+  // Rows Google has no count for are left off the keyword tables (the wider list asks for every
+  // phrasing in every town; most small ones have none), except the live money searches.
+  const ranked = once.filter((k) => shown(k) !== null || money.includes(k)).sort((a, b) => (shown(b) ?? -1) - (shown(a) ?? -1)).slice(0, 200);
   // Positions exist only for the live money searches and the local searches rankings were read
   // for (towns or the state, not "near me"); anything else is "not checked", never "not ranking".
   const checkable = (k: string) => money.includes(k) || (!` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state, others));
@@ -723,6 +822,7 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
     nearbySearches: nearbyRows.length ? nearbyRows.reduce((a, v) => a + v, 0) : null,
     nearbyMiles: intake.radiusMiles ?? INTAKE_DEFAULTS.radiusMiles,
     situationSearches: situationRows.length ? situationRows.reduce((a, v) => a + v, 0) : null,
+    ...(hasCeiling ? { stateSearches: stateRows.length ? stateRows.reduce((a, v) => a + v, 0) : null, volumeBasis: "ceiling", floorSearches: floorRows.length ? floorRows.reduce((a, v) => a + v, 0) : null } : {}),
     // Plain / "near me" counts are US searches × the area's population share where that is
     // larger than Google's home-town figure (labeled "approx." on the pages).
     ...(area.estimated && share ? { areaShare: { population: share.population, share: share.share, counties: share.counties, miles: share.miles } } : {}),

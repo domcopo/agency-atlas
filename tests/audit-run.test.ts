@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parseAdsIntake, type AdsIntake } from "@/lib/audit/ads";
 import { buildAuditConfig, parseIntake, type AuditIntake } from "@/lib/audit/intake";
 import { parseAdsResults, parseSeoResults } from "@/lib/audit/results";
-import { areaVolume, type VolumeRow, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, moneyKeywords, planAdsRun, planSeoRun, readMaps, readSerp, readVolume, RUN_RULES, samePlace, seoMoneyTerms, seoUniverse, whoRanksMissing } from "@/lib/audit/run";
+import { areaVolume, type VolumeRow, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, readWinners, searchWinners, moneyKeywords, planAdsRun, planSeoRun, readMaps, readSerp, readVolume, RUN_RULES, samePlace, seoMoneyTerms, seoUniverse, whoRanksMissing } from "@/lib/audit/run";
 import { modelSite } from "@/lib/audit/depth";
 import { nearbyTowns } from "@/lib/audit/places-list";
 import type { DfsAnswer } from "@/lib/audit/sources/dataforseo";
@@ -44,10 +44,12 @@ describe("planning a run", () => {
     const plan = planSeoRun(seoIntake, ["summary", "heatmap", "keywords"]);
     expect(plan.first.map((l) => l.id)).toEqual(["suggest:0", "suggest:1", "serp:0", "serp:1", "serp:2", "serp:3", "maps:area", "pack:0", "pack:1"]);
     // The map term is always counted for the home town (it gives the map pack its visits).
-    expect(plan.second(["we buy houses denver"]).map((l) => [l.id, l.task.keywords])).toEqual([["volume", ["we buy houses denver"]], ["volume:near", ["we buy houses"]], ["difficulty", ["we buy houses denver"]]]);
+    expect(plan.second(["we buy houses denver"]).map((l) => [l.id, l.task.keywords])).toEqual([["volume", ["we buy houses denver"]], ["volume:near", ["we buy houses"]], ["volume:ceiling", ["we buy houses denver"]], ["difficulty", ["we buy houses denver"]]]);
     // "near me" and plain searches are counted for the home town, not the whole state.
     expect(plan.second(["we buy houses", "we buy houses denver", "we buy houses near me", "we buy houses colorado"]).find((l) => l.id === "volume:near")?.task.keywords).toEqual(["we buy houses", "we buy houses near me"]);
-    expect(plan.second(["we buy houses denver", "we buy houses near me"]).map((l) => [l.id, l.task.location_name])).toEqual([["volume", "Colorado,United States"], ["volume:near", "Denver,Colorado,United States"], ["difficulty", undefined]]);
+    expect(plan.second(["we buy houses denver", "we buy houses near me"]).map((l) => [l.id, l.task.location_name])).toEqual([["volume", "Colorado,United States"], ["volume:near", "Denver,Colorado,United States"], ["volume:ceiling", undefined], ["difficulty", undefined]]);
+    // The ceiling (D5a): the whole list counted US-wide.
+    expect(plan.second(["we buy houses denver"]).find((l) => l.id === "volume:ceiling")?.task.location_code).toBe(2840);
     expect(plan.perSite("milehighhomes.example", "Mile High Homes (fictional)", true).map((l) => l.id)).toEqual(["ranked:milehighhomes.example", "maps:milehighhomes.example", "instant:milehighhomes.example"]);
     expect(plan.perSite("peakoffers.example", "Peak Offers (fictional)", false).map((l) => l.id)).toEqual(["ranked:peakoffers.example", "maps:peakoffers.example"]);
     const P = DFS_PRICE;
@@ -55,10 +57,11 @@ describe("planning a run", () => {
       2 * P["/v3/dataforseo_labs/google/keyword_suggestions/live"] + // business type + the service
       6 * P["/v3/serp/google/organic/live/advanced"] + // 4 money searches + 2 towns' 3-packs
       P["/v3/serp/google/maps/live/advanced"] + // Google Maps from the home town (competitors)
-      4 * P["/v3/keywords_data/google_ads/search_volume/live"] + // state, home-town near me, competitors' searches, brands
+      6 * P["/v3/keywords_data/google_ads/search_volume/live"] + // state, home-town near me, US plain, US ceiling, competitors' searches, brands
       P["/v3/dataforseo_labs/google/bulk_keyword_difficulty/live"] +
       6 * (P["/v3/dataforseo_labs/google/ranked_keywords/live"] + P["/v3/serp/google/maps/live/advanced"]) +
-      P["/v3/on_page/instant_pages"];
+      P["/v3/on_page/instant_pages"] +
+      P["/v3/dataforseo_labs/google/serp_competitors/live"]; // who wins the searches (D5b)
     expect(plan.estimateUsd).toBeCloseTo(expected, 2);
     expect(plan.estimateUsd).toBeLessThan(5); // well under the default per-audit cap
     expect(plan.first[2]?.task).toMatchObject({ keyword: "home buyers denver", location_name: "Denver,Colorado,United States" });
@@ -193,8 +196,9 @@ describe("SEO: answers → block → checker", () => {
     const sug = new Map<string, DfsAnswer>([["suggest:0", ans([{ items: [{ keyword: "we buy houses aurora colorado", keyword_info: { search_volume: 900 } }, { keyword: "we buy houses lakewood colorado", keyword_info: { search_volume: 80 } }, { keyword: "we buy houses colorado", keyword_info: { search_volume: 250 } }] }])]]);
     const u = seoUniverse(seoIntake, sug, 1, area);
     expect(u).toContain("we buy houses lakewood");
-    // Google counts "… lakewood colorado" as the same search as "… lakewood": kept once.
-    expect(u).not.toContain("we buy houses lakewood colorado");
+    // Google counts "… lakewood colorado" apart from "… lakewood" (D5a): both are asked for; equal
+    // figures are merged when totals are made.
+    expect(u).toContain("we buy houses lakewood colorado");
     expect(u).toContain("we buy houses colorado");
     expect(u).not.toContain("we buy houses aurora colorado");
     const plan = planSeoRun(seoIntake, ["summary"], area);
@@ -408,10 +412,10 @@ describe("2026-11-25 review: variants once, plain home-town searches, map-pack v
   const block = buildSeoBlock(seoIntake, ["summary", "heatmap", "keywords"], { answers, competitors, retrieved: TODAY, costUsd: 0.1, calls: 5, universe });
   const r = parseSeoResults(block, { intake: seoIntake, markets, today: TODAY });
 
-  it("'… denver', '… denver co' and '… denver colorado' are one search; the state alone is not", () => {
+  it("'… denver', '… denver co' and '… denver colorado' with the same figure are one search; the state alone is not", () => {
+    // All three are asked for (Google sometimes counts them apart, D5a); equal figures count once.
     expect(universe).toContain("we buy houses denver");
-    expect(universe).not.toContain("we buy houses denver co");
-    expect(universe).not.toContain("we buy houses denver colorado");
+    expect(universe).toContain("we buy houses denver colorado");
     expect(universe).toContain("we buy houses colorado");
     if (!r.ok) throw new Error(r.errors.join("; "));
     // Denver counted once (90), not three times (270).
@@ -477,7 +481,8 @@ describe("2026-11-27 review: lumped variants once, local rivals first, map term 
   it("wordings with the same figures and history count once, with one row", () => {
     expect(universe.filter((k) => k.endsWith("near me")).length).toBeGreaterThanOrEqual(3);
     expect(block.nearMeSearches).toBe(2400);
-    const rows = (block.keywords as { keyword: string }[]).filter((k) => k.keyword.endsWith("near me"));
+    // (Money searches with no count stay listed; the lumped ones with a count are one row.)
+    const rows = (block.keywords as { keyword: string; searches: number | null }[]).filter((k) => k.keyword.endsWith("near me") && k.searches !== null);
     expect(rows.map((k) => k.keyword)).toEqual(["we buy houses near me"]); // the money term is the one kept
   });
 
@@ -684,5 +689,92 @@ describe("searches that name no place, counted for the whole area", () => {
     const withShare = planSeoRun(intake, ["summary", "keywords"], { nearby: [], share: { population: 1_000_000, share: 0.003, counties: 4, miles: 45 } }).second(["we buy houses", "we buy houses near me"]);
     expect(without.some((l) => l.id === "volume:us")).toBe(false);
     expect(withShare.find((l) => l.id === "volume:us")?.task).toMatchObject({ location_code: 2840 });
+  });
+});
+
+describe("D5a: the ceiling (US counts, every phrasing), with the floor beside it", () => {
+  const answers = new Map<string, DfsAnswer>([
+    ["volume", ans([
+      { keyword: "we buy houses denver", search_volume: 10 },
+      { keyword: "we buy houses colorado", search_volume: 30 },
+    ])],
+    ["volume:ceiling", ans([
+      { keyword: "we buy houses denver", search_volume: 40 },
+      { keyword: "we buy houses denver colorado", search_volume: 20 },
+      { keyword: "we buy houses colorado", search_volume: 90 },
+    ])],
+    ["volume:near", ans([{ keyword: "we buy houses", search_volume: 500 }])],
+  ]);
+  const universe = ["we buy houses", "we buy houses denver", "we buy houses denver colorado", "we buy houses colorado", "sell my house fast arvada"];
+  const block = buildSeoBlock(seoIntake, ["summary"], { answers, competitors: [], retrieved: TODAY, costUsd: 0.1, calls: 3, universe });
+
+  it("place-named searches use the larger of the state and US counts; '… denver' and '… denver colorado' with different figures both count", () => {
+    expect((block.demand as { city: string; searches: number | null }[])[0]).toEqual({ city: "Denver", searches: 60 });
+    expect(block.stateSearches).toBe(90);
+    expect(block.volumeBasis).toBe("ceiling");
+  });
+
+  it("the floor counts the same searches for people located here only", () => {
+    // state: denver 10 + colorado 30; home town: plain 500.
+    expect(block.floorSearches).toBe(540);
+  });
+
+  it("passes the checker, and the market total adds the statewide searches", () => {
+    const r = parseSeoResults(block, { intake: seoIntake, markets, today: TODAY });
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    expect(r.data.volumeBasis).toBe("ceiling");
+    expect(r.data.floorSearches).toBe(540);
+    expect(r.data.stateSearches?.value).toBe(90);
+  });
+
+  it("no ceiling answer = the old state counts, and no ceiling label", () => {
+    const old = buildSeoBlock(seoIntake, ["summary"], { answers: new Map([...answers].filter(([id]) => id !== "volume:ceiling")), competitors: [], retrieved: TODAY, costUsd: 0.1, calls: 2, universe });
+    expect((old.demand as { searches: number | null }[])[0]?.searches).toBe(10);
+    expect(old.volumeBasis).toBeUndefined();
+  });
+});
+
+describe("D5b: competitors are the sites winning the searches", () => {
+  const winners = readWinners(ans([{ items: [
+    { domain: "www.facebook.com", etv: 9, avg_position: 6, keywords_count: 3 },
+    { domain: "houzeo.com", etv: 8, avg_position: 3, keywords_count: 2 },
+    { domain: "statewidecash.example", etv: 4.2, avg_position: 7.5, keywords_count: 2 },
+    { domain: "denverbuyers.example", etv: 1.1, avg_position: 9, keywords_count: 5 },
+    { domain: "farawaycity-buyers.example", etv: 3, avg_position: 4, keywords_count: 2 },
+    { domain: "deep.example", etv: 0.2, avg_position: 45, keywords_count: 2 },
+    { domain: "milehighhomes.example", etv: 5, avg_position: 2, keywords_count: 4 },
+    { domain: 42, etv: 1, keywords_count: 1 },
+    "junk",
+  ] }]));
+
+  it("reads only well-formed rows", () => {
+    expect(winners.map((w) => w.domain)).toEqual(["facebook.com", "houzeo.com", "statewidecash.example", "denverbuyers.example", "farawaycity-buyers.example", "deep.example", "milehighhomes.example"]);
+  });
+
+  it("directories, national companies, far-away towns, page 3+ and the business itself are left out; most visits first", () => {
+    expect(searchWinners(winners, "milehighhomes.example", (d) => d.startsWith("farawaycity"))).toEqual(["statewidecash.example", "denverbuyers.example"]);
+  });
+
+  it("search winners first, then Google Maps rivals, each once, five at most", () => {
+    const maps = [{ domain: "denverbuyers.example", name: "Denver Buyers (fictional)" }, { domain: "a.example", name: "A" }, { domain: "b.example", name: "B" }, { domain: "c.example", name: "C" }, { domain: "d.example", name: "D" }];
+    expect(mergeCompetitors(["statewidecash.example", "denverbuyers.example"], maps)).toEqual([
+      { domain: "statewidecash.example", name: null },
+      { domain: "denverbuyers.example", name: "Denver Buyers (fictional)" },
+      { domain: "a.example", name: "A" },
+      { domain: "b.example", name: "B" },
+      { domain: "c.example", name: "C" },
+    ]);
+  });
+
+  it("the search list is the most searched place-named searches (no near me, no plain searches), US-wide", () => {
+    const plan = planSeoRun(seoIntake, ["summary"]);
+    const answers = new Map<string, DfsAnswer>([
+      ["volume", ans([{ keyword: "we buy houses arvada", search_volume: 10 }])],
+      ["volume:ceiling", ans([{ keyword: "we buy houses denver", search_volume: 70 }, { keyword: "we buy houses colorado", search_volume: 90 }])],
+    ]);
+    const l = plan.winners(answers, ["we buy houses", "we buy houses near me", "we buy houses arvada", "we buy houses denver", "we buy houses colorado"]);
+    expect(l?.path).toBe("/v3/dataforseo_labs/google/serp_competitors/live");
+    expect(l?.task).toMatchObject({ keywords: ["we buy houses colorado", "we buy houses denver", "we buy houses arvada"], location_code: 2840 });
+    expect(plan.winners(new Map(), ["we buy houses near me"])).toBeNull();
   });
 });

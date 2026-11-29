@@ -29,8 +29,8 @@ export const DEPTH_RULES = {
   seeds: 5,
   /** Suggestions asked for per seed. */
   suggestionsPerSeed: 500,
-  /** Keywords kept in the universe (by Google Ads volume). */
-  universe: 600,
+  /** Keywords kept in the universe (Google Ads counts at most 1,000 per lookup). */
+  universe: 1000,
   /** Ranked keywords read per site. */
   rankedPerSite: 1000,
   /** "What they built": pages listed per competitor. */
@@ -270,26 +270,61 @@ export function readSuggestions(a: DfsAnswer | undefined): Suggestion[] {
  * houses warren"), plus suggestions that name a town, the state or "near me" (most searched
  * first). Informational-only searches ("how to …") are left out.
  */
-export function buildUniverse(seeds: string[], markets: Market[], state: string, suggestions: Suggestion[], extra: string[] = [], others?: ReadonlySet<string>): string[] {
+export function buildUniverse(seeds: string[], markets: Market[], state: string, suggestions: Suggestion[], extra: string[] = [], others?: ReadonlySet<string>, families: string[] = []): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
+  // Word-order variants are one search to Google ("near me car rental" = "car rental near me").
+  // "… youngstown" and "… youngstown ohio" are NOT: Google counts them separately (10 vs 20 a
+  // month in one check), so both are kept; equal counts are merged when totals are made.
   const add = (k: string) => {
     const key = k.trim().toLowerCase().replace(/\s+/g, " ");
-    const group = searchGroup(key, markets, state);
+    const group = variantKey(key);
     if (key && key.length <= 80 && key.split(" ").length <= 10 && !seen.has(key) && !seen.has(group) && out.length < DEPTH_RULES.universe) {
       seen.add(key);
       seen.add(group);
       out.push(key);
     }
   };
+  const phrases = [...new Set([...seeds, ...families])];
+  const stateWord = stateName(state).toLowerCase();
+  const own = markets.filter((m) => !m.nearby);
   for (const s of seeds) add(s);
   for (const k of extra) add(k);
-  for (const s of seeds) for (const m of markets) add(`${s} ${m.term}`);
+  // Every way people phrase it × the audit's own towns (with and without the state), then the
+  // state alone, then what DataForSEO suggests, then the towns around them.
+  for (const f of phrases) for (const m of own) add(`${f} ${m.term}`);
+  for (const f of phrases) for (const m of own) if (!m.term.endsWith(" county")) add(`${f} ${m.term} ${stateWord}`);
+  for (const f of phrases) add(`${f} ${stateWord}`);
+  for (const f of phrases) add(`${f} near me`);
   const local = suggestions
     .filter((g) => isLocal(g.keyword, markets, state, others) && !/^(how|what|why|when|is|can|does|do)\b/.test(g.keyword) && g.intent !== "navigational")
     .sort((a, b) => (b.usVolume ?? 0) - (a.usVolume ?? 0));
   for (const g of local) add(g.keyword);
+  for (const f of phrases) for (const m of markets.filter((x) => x.nearby)) add(`${f} ${m.term}`);
   return out;
+}
+
+/**
+ * The ways sellers phrase a home-buyer search (the agency's audits count every one of them in
+ * every town). Other businesses: their type and services as typed.
+ */
+export const HOME_BUYER_PHRASES = [
+  "we buy houses",
+  "sell my house fast",
+  "cash home buyers",
+  "cash for houses",
+  "sell my house for cash",
+  "we buy homes",
+  "companies that buy houses",
+  "sell house fast",
+  "home buyers",
+  "house buyers",
+  "sell my home fast",
+  "cash house buyers",
+] as const;
+
+export function phraseFamilies(niche: string, services: string[]): string[] {
+  return isHomeBuyer(niche, services) ? [...HOME_BUYER_PHRASES] : [];
 }
 
 /**

@@ -105,6 +105,8 @@ export function wordsInput(block: Obj, company: string, niche: string, model?: R
       nearby_towns_searches_per_month: val(block.nearbySearches),
       nearby_towns_radius_miles: typeof block.nearbyMiles === "number" ? block.nearbyMiles : null,
       seller_situation_searches_per_month: val(block.situationSearches),
+      statewide_searches_per_month: val(block.stateSearches),
+      ...(block.volumeBasis === "ceiling" ? { search_counts_basis: "ceiling: US counts for searches naming this area (the most they can be)", floor_searches_per_month_located_here: typeof block.floorSearches === "number" ? block.floorSearches : null } : {}),
       ...(revenue ? { revenue_model: revenue } : {}),
       money_keywords: arr(block.keywords)
         .map(obj)

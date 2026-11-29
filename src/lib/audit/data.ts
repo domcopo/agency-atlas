@@ -145,6 +145,15 @@ export interface AuditData {
   nearbyMiles?: number;
   /** Seller-situation searches from the home town ("sell inherited house"); home buyers only. */
   situationSearches?: Fig;
+  /** Searches naming the state and no town ("we buy houses ohio"); absent on older results. */
+  stateSearches?: Fig;
+  /**
+   * "ceiling" = place-named searches counted by everyone in the US who types them (the most they
+   * can be, like the agency's own audits); `floorSearches` = the same searches counted only for
+   * people located here. Absent on older results (state counts only).
+   */
+  volumeBasis?: "ceiling";
+  floorSearches?: number;
   /**
    * Present when plain / "near me" / situation counts are US searches × the area's share of the
    * US population (Census, counties within `miles`) rather than one town's Google figure.

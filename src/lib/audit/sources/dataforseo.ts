@@ -29,6 +29,9 @@ const ALLOWED = [
   "/v3/dataforseo_labs/google/keyword_suggestions/live",
   "/v3/dataforseo_labs/google/ranked_keywords/live",
   "/v3/on_page/instant_pages",
+  // D5b (approved 2026-11-28, docs/AUDIT_CEILING_PLAN.md): which websites win a list of
+  // searches (read-only), so competitors are the ones actually winning them.
+  "/v3/dataforseo_labs/google/serp_competitors/live",
 ] as const;
 export type DfsPath = (typeof ALLOWED)[number];
 

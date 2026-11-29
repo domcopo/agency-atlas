@@ -459,6 +459,8 @@ export function parseSeoResults(raw: unknown, ctx: SeoResultsContext): SeoResult
   const homeTownSearches = r.homeTownSearches === undefined ? undefined : fig(c, r.homeTownSearches, "Home-town searches", [0, 10_000_000]);
   const nearbySearches = r.nearbySearches === undefined ? undefined : fig(c, r.nearbySearches, "Nearby-town searches", [0, 10_000_000]);
   const situationSearches = r.situationSearches === undefined ? undefined : fig(c, r.situationSearches, "Seller-situation searches", [0, 10_000_000]);
+  const stateSearches = r.stateSearches === undefined ? undefined : fig(c, r.stateSearches, "Statewide searches", [0, 10_000_000]);
+  const floorSearches = typeof r.floorSearches === "number" && Number.isInteger(r.floorSearches) && r.floorSearches >= 0 && r.floorSearches <= 10_000_000 ? r.floorSearches : undefined;
   // D1 homepage check (optional): plain text only, short, no contact details.
   // A line that fails the text rules is left out (with a warning) rather than sinking the audit.
   const ins = obj(r.inspection) ?? {};
@@ -486,6 +488,8 @@ export function parseSeoResults(raw: unknown, ctx: SeoResultsContext): SeoResult
     ...(nearbySearches ? { nearbySearches } : {}),
     ...(typeof r.nearbyMiles === "number" && Number.isInteger(r.nearbyMiles) && r.nearbyMiles >= 1 && r.nearbyMiles <= 200 ? { nearbyMiles: r.nearbyMiles } : {}),
     ...(situationSearches ? { situationSearches } : {}),
+    ...(stateSearches ? { stateSearches } : {}),
+    ...(r.volumeBasis === "ceiling" ? { volumeBasis: "ceiling" as const, ...(floorSearches !== undefined ? { floorSearches } : {}) } : {}),
     ...areaShareOf(r.areaShare),
     keywords,
     visitsScope: r.visitsScope === "national" ? "national" : "local",

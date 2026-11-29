@@ -26,6 +26,7 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
     ...(data.homeTownSearches ? [{ label: area ? `Plain searches across ${where} (no town named)` : `Plain searches from ${hqName} (no town named)`, fig: data.homeTownSearches }] : []),
     ...(data.situationSearches ? [{ label: `Seller situations, ${area ? where : `from ${hqName}`} (inherited, foreclosure, as-is…)`, fig: data.situationSearches }] : []),
     ...(data.nearbySearches ? [{ label: `Other towns within ${data.nearbyMiles ?? 30} miles of ${hqName}`, fig: data.nearbySearches }] : []),
+    ...(data.stateSearches ? [{ label: `Statewide searches (“… ${config.company.region || "state"}”, no town named)`, fig: data.stateSearches }] : []),
     ...shown,
     ...(rest.length
       ? [
@@ -54,6 +55,7 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
           <DemandBars rows={bars} />
           <p className="audit-note">
             Each market counted once. Markets with no figure show “not found”; they are left out of totals, never guessed.
+            {data.volumeBasis === "ceiling" ? " Searches naming a place: every US search for it (Google, all variants), the most it can be." : ""}
             {area
               ? ` Approx. = US searches × ${(area.share * 100).toFixed(2)}% (the ${area.population.toLocaleString("en-US")} people in ${area.counties} ${area.counties === 1 ? "county" : "counties"} within ${area.miles} miles, US Census 2024), used where it is above Google's figure for ${hqName} alone; a population-adjusted approximation.`
               : ""}
