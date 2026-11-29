@@ -452,3 +452,17 @@ describe("scenarios grow on top of today's visits (owner's playbook, 2026-11-28)
     for (const f of forecastRows(sampleAuditConfig, onTop, 25)!) expect(f.visits[3]!).toBeGreaterThan(25);
   });
 });
+
+describe("page 2 money-terms table fits the slide", () => {
+  it("shows at most 10 rows, searches with a figure first, and says how many more", () => {
+    const d = clone(sampleAuditData);
+    const extra = Array.from({ length: 14 }, (_, i) => ({ ...d.keywords[0]!, keyword: `plumber test ${i} (fictional)`, money: true, positionsChecked: true, volume: { ...d.keywords[0]!.volume, value: i % 2 ? null : 10 + i } }));
+    d.keywords = [...d.keywords.filter((k) => !k.money), ...extra];
+    const html = render(bundle(sampleAuditConfig, d))[1]!;
+    const rows = (html.match(/plumber test \d+ \(fictional\)/g) ?? []).length;
+    expect(rows).toBe(10);
+    expect(html).toContain("4 more money searches");
+    // All seven with a figure are shown before any without one.
+    for (const i of [0, 2, 4, 6, 8, 10, 12]) expect(html).toContain(`plumber test ${i} (fictional)`);
+  });
+});

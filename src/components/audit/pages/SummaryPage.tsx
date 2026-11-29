@@ -108,10 +108,7 @@ export function SummaryPage({ bundle, pageNo, pageCount }: AuditPageProps) {
           <p style={{ fontSize: 14.5, lineHeight: 1.45, margin: "0 0 8px", color: "var(--a-body)" }}>{data.narrative.headline}</p>
           <ul style={{ fontSize: 12.5, lineHeight: 1.5, paddingLeft: 18, margin: 0, color: "var(--a-body)" }}>
             <li>
-              Google Ads equivalent of the {config.baselineScenario.toLowerCase()} visits: <b>{ads === null ? fmtNum(null) : `${fmtUsd(ads)}/mo`}</b> (weighted CPC {fmtUsd(cpc, { cents: true })})
-            </li>
-            <li>
-              Annual modeled opportunity: <b>{base ? fmtUsd(base.revenueYr) : fmtNum(null)}</b> <ModelTag />
+              Google Ads equivalent of the {config.baselineScenario.toLowerCase()} visits: <b>{ads === null ? fmtNum(null) : `${fmtUsd(ads)}/mo`}</b> (weighted CPC {fmtUsd(cpc, { cents: true })}){base ? <>; {fmtUsd(base.revenueYr)}/yr modeled <ModelTag /></> : null}
             </li>
             {data.grids.some((gr) => gr.kind === "pack") ? (
               <li>

@@ -36,7 +36,11 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
         ]
       : []),
   ];
-  const money = data.keywords.filter((k) => k.money && k.positionsChecked !== false);
+  // At most 10 rows fit beside the demand bars; rows with a search figure come first.
+  const MAX_MONEY_ROWS = 10;
+  const allMoney = data.keywords.filter((k) => k.money && k.positionsChecked !== false);
+  const money = [...allMoney.filter((k) => k.volume.value !== null), ...allMoney.filter((k) => k.volume.value === null)].slice(0, MAX_MONEY_ROWS);
+  const moreMoney = allMoney.length - money.length;
   const short = shortLabels(config.competitors.map((c) => c.name));
   const cols = [
     { domain: config.company.domain, label: "You", isClient: true },
@@ -58,7 +62,9 @@ export function RankingsPage({ bundle, pageNo, pageCount }: AuditPageProps) {
         <div className="audit-card" style={{ flex: 1.2 }}>
           <h3>Where you rank on the money terms (Google organic)</h3>
           <PositionMatrix keywords={money} columns={cols} />
-          <p className="audit-note">— = not in the top {data.organicDepth ?? 100} results checked.</p>
+          <p className="audit-note">
+            — = not in the top {data.organicDepth ?? 100} results checked.{moreMoney > 0 ? ` ${moreMoney} more money search${moreMoney === 1 ? "" : "es"} (smaller or no search figure) on the keyword pages.` : ""}
+          </p>
         </div>
       </div>
       {data.narrative.pageNotes.rankings && <div className="audit-callout"><span className="audit-tag info">What this means</span>{data.narrative.pageNotes.rankings}</div>}

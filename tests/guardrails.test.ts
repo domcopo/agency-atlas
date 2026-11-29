@@ -1297,8 +1297,8 @@ describe("Semrush read-only (approved 2026-11-28, Phase B)", () => {
   });
 
   it("the allowed list is the whole-site summary only", () => {
-    expect(sr).toMatch(/const ALLOWED_TYPES = new Set\(\["domain_rank"\]\);/);
-    expect(sr).toMatch(/if \(!ALLOWED_TYPES\.has\(type\)\)/);
+    expect(sr).toMatch(/const ALLOWED_PATHS = new Set\(\["\/apis\/v4\/domain-analytics\/v1\/domain-summaries\/monthly"\]\);/);
+    expect(sr).toMatch(/if \(!ALLOWED_PATHS\.has\(path\)\)/);
     // No Semrush "Projects" or other management APIs are ever named.
     expect(sr).not.toMatch(/management|\/projects|position_tracking|site_audit/i);
   });
@@ -1310,6 +1310,9 @@ describe("Semrush read-only (approved 2026-11-28, Phase B)", () => {
     // The status helper says only ok / missing / unreadable, never the key.
     expect(sr.slice(sr.indexOf("export function semrushKeyStatus"), sr.indexOf("export function semrushKeyStatus") + 300)).not.toMatch(/return\s+(k|process)/);
     expect(sr).not.toMatch(/url\.(href|toString)|String\(url\)|\$\{url\}/);
+    // The key travels only in the Authorization header, never in the address.
+    expect(sr).not.toMatch(/searchParams\.set\(\s*["']key["']/);
+    expect(sr).toMatch(/Authorization: `Apikey \$\{k\}`/);
   });
 
   it("only the audit run uses the module, with a unit cap", () => {
