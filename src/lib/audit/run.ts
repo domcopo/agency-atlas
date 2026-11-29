@@ -19,6 +19,18 @@ export interface SeoArea {
   others?: readonly string[];
   /** The area's share of the US population (places-list areaShare), for searches naming no place. */
   share?: { population: number; share: number; counties: number; miles: number } | null;
+  /** Towns here whose name is also a place far away (places-list sharedTownNames), as typed. */
+  shared?: string[];
+}
+
+/**
+ * Is this a search for a town whose name is shared with a far-away place, without the state?
+ * Its US count is mostly the other place, so it gets the state's count only (D5a).
+ */
+function sharedTownSearch(k: string, markets: Market[], state: string, shared: readonly string[] | undefined): boolean {
+  if (!shared?.length || ` ${k} `.includes(` ${stateName(state).toLowerCase()} `)) return false;
+  const m = marketOf(k, markets);
+  return !!m && shared.includes(m.term);
 }
 
 function areaOf(intake: AuditIntake, area?: SeoArea): { own: Market[]; all: Market[]; others: ReadonlySet<string> } {
@@ -263,10 +275,10 @@ export function planSeoRun(intake: AuditIntake, sections: readonly AuditSectionI
     const state = readVolume(answers.get("volume"));
     const us = readVolume(answers.get("volume:ceiling"));
     const stateWord = ` ${stateName(intake.state).toLowerCase()} `;
-    const best = (k: string) => ceilingCount(state.get(k)?.searches ?? null, us.get(k)?.searches ?? null, ` ${k} `.includes(stateWord)) ?? 0;
+    const best = (k: string) => (sharedTownSearch(k, markets, intake.state, area?.shared) ? (state.get(k)?.searches ?? 0) : (ceilingCount(state.get(k)?.searches ?? null, us.get(k)?.searches ?? null, ` ${k} `.includes(stateWord)) ?? 0));
     // Searches mostly typed somewhere else (a same-name town far away) would find that town's winners.
     const elsewhere = (k: string) => (us.get(k)?.searches ?? 0) > 20 && best(k) < (us.get(k)?.searches ?? 0);
-    const local = universe.filter((k) => !` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state) && !elsewhere(k));
+    const local = universe.filter((k) => !` ${k} `.includes(" near me ") && isLocal(k, markets, intake.state) && !elsewhere(k) && !sharedTownSearch(k, markets, intake.state, area?.shared));
     const keywords = [...local].sort((a, b) => best(b) - best(a)).slice(0, RUN_RULES.winnerSearches);
     return keywords.length ? { id: "winners", step: "Competitors", path: "/v3/dataforseo_labs/google/serp_competitors/live", task: { keywords, location_code: US, language_code: "en", item_types: ["organic"], limit: 30 } } : null;
   };
@@ -646,7 +658,7 @@ export function buildSeoBlock(intake: AuditIntake, sections: readonly AuditSecti
   const hasCeiling = ceilVolume.size > 0;
   const floorOf = (k: string) => volume.get(k)?.searches ?? null;
   const stateWordIn = ` ${stateName(intake.state).toLowerCase()} `;
-  const searches = (k: string): number | null => (hasCeiling ? ceilingCount(floorOf(k), ceilVolume.get(k)?.searches ?? null, ` ${k} `.includes(stateWordIn)) : floorOf(k));
+  const searches = (k: string): number | null => (hasCeiling && !sharedTownSearch(k, markets, intake.state, run.area?.shared) ? ceilingCount(floorOf(k), ceilVolume.get(k)?.searches ?? null, ` ${k} `.includes(stateWordIn)) : floorOf(k));
   const cpc = (k: string) => volume.get(k)?.cpc ?? ceilVolume.get(k)?.cpc ?? null;
 
   // Each site's local rankings → the click-through model (D1). No answer = numbers "not found".

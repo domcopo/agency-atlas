@@ -9,7 +9,7 @@ import { buildAuditConfig, parseIntake, type AuditIntake } from "@/lib/audit/int
 import { parseAdsResults, parseSeoResults } from "@/lib/audit/results";
 import { areaVolume, ceilingCount, type VolumeRow, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, readWinners, searchWinners, moneyKeywords, planAdsRun, planSeoRun, readMaps, readSerp, readVolume, RUN_RULES, samePlace, seoMoneyTerms, seoUniverse, whoRanksMissing } from "@/lib/audit/run";
 import { modelSite } from "@/lib/audit/depth";
-import { nearbyTowns } from "@/lib/audit/places-list";
+import { nearbyTowns, sharedTownNames } from "@/lib/audit/places-list";
 import type { DfsAnswer } from "@/lib/audit/sources/dataforseo";
 import { applyWords, AUDIT_WORDS_SCHEMA, fit, wordsInput } from "@/lib/audit/words";
 
@@ -734,6 +734,15 @@ describe("D5a: the ceiling (US counts, every phrasing), with the floor beside it
     expect(ceilingCount(null, 20, false)).toBe(20); // too small to tell
     expect(ceilingCount(0, 90, true)).toBe(90); // names the state: always this area's
     expect(ceilingCount(null, null, true)).toBeNull();
+  });
+
+  it("a town whose name is also a place far away gets the state's count unless the search names the state", () => {
+    expect(sharedTownNames("OH", "Youngstown", ["Youngstown", "Austintown", "Mahoning County"], 45)).toEqual(["youngstown"]);
+    const b = buildSeoBlock(seoIntake, ["summary"], { answers, competitors: [], retrieved: TODAY, costUsd: 0.1, calls: 3, universe, area: { shared: ["denver"] } });
+    // "… denver": state 10 (not US 40); "… denver colorado" names the state: US 20.
+    expect((b.demand as { searches: number | null }[])[0]?.searches).toBe(30);
+    const plan = planSeoRun(seoIntake, ["summary"], { shared: ["denver"] });
+    expect(plan.winners(answers, universe)?.task.keywords).not.toContain("we buy houses denver");
   });
 
   it("no ceiling answer = the old state counts, and no ceiling label", () => {

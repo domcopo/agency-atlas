@@ -157,6 +157,38 @@ export function farTownInDomain(domain: string, state: string, home: string, rad
   return found;
 }
 
+let townIndex: Map<string, [number, number][]> | null = null;
+function townsByName(): Map<string, [number, number][]> {
+  if (townIndex) return townIndex;
+  townIndex = new Map();
+  for (const places of Object.values(COORDS))
+    for (const [name, pos] of Object.entries(places)) {
+      if (/ County$/.test(name)) continue;
+      const key = name.replace(/ Township$/, "").toLowerCase().replace(/[^a-z]/g, "");
+      if (key) townIndex.set(key, [...(townIndex.get(key) ?? []), pos]);
+    }
+  return townIndex;
+}
+
+/**
+ * The audit's towns whose name is also a place far beyond the radius (another Greenville, another
+ * Youngstown), as people type them ("greenville"). A US-wide count for "we buy houses greenville"
+ * is mostly the other one (Greenville, SC), so for these only the state's count is used unless the
+ * search names the state too (D5a). Counties are left out (typed with "county").
+ */
+export function sharedTownNames(state: string, home: string, labels: string[], radius: number): string[] {
+  const at = placePosition(state, home);
+  if (!at) return [];
+  const out: string[] = [];
+  for (const label of labels) {
+    if (/ county$/i.test(label)) continue;
+    const { name } = placeState(label, state);
+    const spots = townsByName().get(name.replace(/ Township$/, "").toLowerCase().replace(/[^a-z]/g, "")) ?? [];
+    if (spots.some((p) => milesBetween(at, p) > radius)) out.push(name.toLowerCase());
+  }
+  return [...new Set(out)];
+}
+
 const POP = popData as unknown as Record<string, Record<string, number>>;
 
 export interface AreaShare {

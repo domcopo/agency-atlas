@@ -84,3 +84,12 @@ audits. The code keeps one volume function so a Semrush source can be added late
 - Pages: page 1 card "Searches / month in this market" with the floor line; page 2 adds a
   statewide row and the ceiling note. AI notes get the basis and the floor.
 - Cost: about +$0.15 per run (one more volume lookup, one winners lookup); confirmed on the live run.
+- Same-name towns (2026-11-29, after the first live run): "we buy houses in greenville" counted
+  50 US-wide, mostly Greenville SC, and picked a Greenville SC buyer as a competitor. Now a town
+  whose name is also a place beyond the radius (`sharedTownNames`, places list) gets only the
+  state's count unless the search names the state, and those searches don't go into the
+  competitor search list. `ceilingCount` also keeps the state count when the US count is over 5x
+  it. Slides: Semrush columns only when Semrush gave a figure; website names shortened in table
+  headings; page 2 shows 8 demand rows and 8 money rows.
+- Live Mahoning run (2026-11-28): 420 → 1,060 searches/month (floor 500), modeled revenue
+  $6,900 → $13,400, run cost $1.03.

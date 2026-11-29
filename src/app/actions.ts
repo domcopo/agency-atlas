@@ -95,7 +95,7 @@ import { asEveryDays, LIVE_RULES, liveResults, pickDue, planLiveRound, type Live
 import { buildAuditConfig, INTAKE_DEFAULTS, INTAKE_LIMITS, parseIntake, parsePlans, splitList } from "@/lib/audit/intake";
 import { parseSections } from "@/lib/audit/sections";
 import { parseAdsIntake, parseAdsPlans, parseAdsSections } from "@/lib/audit/ads";
-import { areaShare, checkPlaces, farTownInDomain, nearbyTowns, placeBookFor, placePosition, statePlaces, type NearbyTown, type PlaceCheck } from "@/lib/audit/places-list";
+import { areaShare, checkPlaces, farTownInDomain, nearbyTowns, placeBookFor, placePosition, sharedTownNames, statePlaces, type NearbyTown, type PlaceCheck } from "@/lib/audit/places-list";
 import { extractResultsBlock, parseAdsResults, parseSeoResults, type ResultsSummary } from "@/lib/audit/results";
 import { adsMoneyTerms, buildAdsBlock, buildSeoBlock, DFS_PRICE, findCompetitors, mapTermOf, mergeCompetitors, planAdsRun, planSeoRun, readBidders, readMaps, readPlace, readSerp, readWinners, RUN_RULES, searchWinners, seoMoneyTerms, seoUniverse, whoRanksMissing, type Lookup } from "@/lib/audit/run";
 import { DfsError, dfsLookup, isDataForSeoConfigured, type DfsAnswer } from "@/lib/audit/sources/dataforseo";
@@ -3784,7 +3784,8 @@ async function runAuditInBackground(runId: string, audit: SavedAudit, stepLabels
       // Towns within ~30 miles (people search "boardman", not "mahoning county") and the state's
       // other place names (so "… columbus ohio" isn't counted for a Youngstown audit).
       const radius = intake.radiusMiles ?? INTAKE_DEFAULTS.radiusMiles;
-      const area = { nearby: nearbyTowns(intake.state, intake.hqTown, RUN_RULES.nearbyTowns, radius).map((t) => t.label), others: statePlaces(intake.state), share: areaShare(intake.state, intake.hqTown, radius) };
+      const nearby = nearbyTowns(intake.state, intake.hqTown, RUN_RULES.nearbyTowns, radius).map((t) => t.label);
+      const area = { nearby, others: statePlaces(intake.state), share: areaShare(intake.state, intake.hqTown, radius), shared: sharedTownNames(intake.state, intake.hqTown, [intake.hqTown, ...intake.cities, ...nearby], radius) };
       const plan = planSeoRun(intake, audit.sections, area);
       budgetUsd = plan.estimateUsd;
       // LeadSnap heat map: started as soon as the business's Google listing is known (it takes
