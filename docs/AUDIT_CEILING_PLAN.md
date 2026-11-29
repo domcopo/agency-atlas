@@ -93,3 +93,7 @@ audits. The code keeps one volume function so a Semrush source can be added late
   headings; page 2 shows 8 demand rows and 8 money rows.
 - Live Mahoning run (2026-11-28): 420 → 1,060 searches/month (floor 500), modeled revenue
   $6,900 → $13,400, run cost $1.03.
+- Live Mahoning run after the same-name fix (2026-11-29): 740 searches/month (floor 500; nearby
+  towns 380 → 60 once Greenville-type searches lost their US counts), ≈73 potential visits,
+  $11,000/mo modeled; competitors ohiocashbuyers.com, Beth Buys Homes, asapcashoffer.com,
+  realestatepromo.com, Hometown Fixer Upper; all 8 slides fit; $1.03.
