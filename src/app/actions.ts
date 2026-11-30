@@ -4122,7 +4122,25 @@ function longText(form: FormData, key: string, max: number): string {
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-function requestError(code: string | undefined, fallback: string): string {
+// The database guard's own plain-English reasons (0043); shown as written. Anything else
+// (a raw constraint name, say) gets the general message instead.
+const GUARD_REASONS = [
+  "Salespeople ask; the owner or a manager assigns.",
+  "This request is closed.",
+  "Developers change only the status, the link and the results.",
+  "Developers start a request or mark it ready.",
+  "Salespeople may only cancel, mark sent, or use the numbers.",
+  "Salespeople may only cancel or mark sent.",
+  "That status change is not allowed.",
+  "Add the audit link before marking it ready.",
+  "There are no numbers to use.",
+  "Assign someone first.",
+];
+
+function requestError(code: string | undefined, fallback: string, message?: string): string {
+  if (message === "That person can't take audit requests.")
+    return "That person can't take audit requests yet: their login isn't linked to their team profile. The owner links it in the SQL Editor (docs/TEAM_ACCESS.md), or pick someone else / Decide later.";
+  if (message && GUARD_REASONS.includes(message)) return message;
   if (MISSING_TABLE.has(code ?? "")) return REQUESTS_SETUP;
   if (code === "42501") return "You can't make that change on this request.";
   if (code === "23514") return "That change isn't allowed (check the status, the link and who's assigned).";
@@ -4174,7 +4192,7 @@ export async function requestAudit(_prev: RequestFormState, form: FormData): Pro
     .maybeSingle();
   if (error || !data) {
     console.warn(`Audit request not saved: ${error?.code ?? "no row"}`);
-    return { error: requestError(error?.code, "Couldn't save the request.") };
+    return { error: requestError(error?.code, "Couldn't save the request.", error?.message) };
   }
   revalidatePath("/audits", "layout");
   revalidatePath("/work");
@@ -4231,7 +4249,7 @@ export async function saveAuditRequestWork(_prev: RequestFormState, form: FormDa
   const { error } = await db.from("audit_requests").update(patch).eq("id", id);
   if (error) {
     console.warn(`Audit request work not saved: ${error.code}`);
-    return { error: requestError(error.code, "Couldn't save.") };
+    return { error: requestError(error.code, "Couldn't save.", error.message) };
   }
   revalidatePath("/audits/requests", "layout");
   revalidatePath("/work");
@@ -4254,7 +4272,7 @@ export async function assignAuditRequest(_prev: RequestFormState, form: FormData
   const { error } = await db.from("audit_requests").update({ assigned_staff: pick || null, due_on: due }).eq("id", id);
   if (error) {
     console.warn(`Audit request not assigned: ${error.code}`);
-    return { error: error.code === "23514" ? "That person can't take audit requests (their login needs to be linked to their team profile), or the request is already started." : requestError(error.code, "Couldn't save.") };
+    return { error: requestError(error.code, "Couldn't save.", error.message) };
   }
   revalidatePath("/audits/requests", "layout");
   return { ok: true };
