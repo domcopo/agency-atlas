@@ -70,61 +70,6 @@ export const healthLabel: Record<HealthStatus, string> = {
   at_risk: "At risk",
 };
 
-/** Circular 0–100 health score. */
-export function HealthRing({
-  score,
-  status,
-  size = 56,
-}: {
-  score: number;
-  status: HealthStatus;
-  size?: number;
-}) {
-  const stroke = size >= 80 ? 7 : 5;
-  const r = (size - stroke) / 2;
-  const circumference = 2 * Math.PI * r;
-  const offset = circumference * (1 - score / 100);
-  const color = healthColor[status];
-
-  return (
-    <div
-      role="img"
-      aria-label={`Health score ${score} out of 100, ${healthLabel[status]}`}
-      className="relative shrink-0"
-      style={{ width: size, height: size }}
-    >
-      <svg width={size} height={size} className="-rotate-90">
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          className="stroke-white/[0.08]"
-          strokeWidth={stroke}
-        />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          style={{ stroke: color, filter: `drop-shadow(0 0 6px ${color})` }}
-        />
-      </svg>
-      <span
-        aria-hidden
-        className="absolute inset-0 flex items-center justify-center font-display font-bold"
-        style={{ fontSize: size * 0.3 }}
-      >
-        {score}
-      </span>
-    </div>
-  );
-}
-
 /** Circular 0–100 score in any color (used for prospect grades). */
 export function ScoreRing({
   score,

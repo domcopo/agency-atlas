@@ -32,4 +32,3 @@ export function Column({ children, className }: { children: ReactNode; className
  */
 export const CARD_GRID = "space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0 xl:grid-cols-3";
 /** Same, but at most 2 across (for wider cards). */
-export const CARD_GRID_2 = "space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0";

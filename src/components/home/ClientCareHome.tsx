@@ -39,7 +39,7 @@ export function ClientCareHome({
       <PulseStrip
         tiles={[
           { label: linked ? "My clients" : "Clients", value: String(view.mine.length), source: "Client list", href: "/clients" },
-          { label: "At risk", value: String(atRisk), source: "Health rules", href: "/clients#risk", tone: atRisk ? "rose" : "plain" },
+          { label: "At risk", value: String(atRisk), source: "Health rules", href: "/clients#list", tone: atRisk ? "rose" : "plain" },
           { label: "Waiting for reply", value: String(view.replyWaiting.length), source: "GoHighLevel (times)", href: "/clients", tone: view.replyWaiting.length ? "amber" : "plain" },
           { label: "Check-ins overdue", value: String(view.checkInsOverdue), source: "Check-in rhythm", href: "/clients", tone: view.checkInsOverdue ? "amber" : "plain" },
         ]}
@@ -57,12 +57,13 @@ export function ClientCareHome({
       <Column>
       {touches && (
         <>
-          <SectionTitle aside={`${touches.length} due`}>Touches due</SectionTitle>
+          <SectionTitle aside={<Link href="/clients#cards-h" className="text-xs text-violet">{touches.length} due · see all</Link>}>Communications needed</SectionTitle>
           {touches.length ? (
             <ul className="glass divide-y divide-line overflow-hidden rounded-3xl">
               {touches.slice(0, 10).map((t) => (
                 <li key={t.slug}>
-                  <Link href={`/clients/${t.slug}`} className="pressable flex min-h-12 items-center justify-between gap-3 px-4 py-2.5">
+                  {/* Opens the client panel on Clients: profile, what to say, the copy-only draft. */}
+                  <Link href={`/clients?client=${encodeURIComponent(t.slug)}`} className="pressable flex min-h-12 items-center justify-between gap-3 px-4 py-2.5">
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-semibold">{t.name}</span>
                       <span className="block truncate text-[11px] text-muted">
@@ -76,7 +77,7 @@ export function ClientCareHome({
               ))}
             </ul>
           ) : (
-            <p className="glass rounded-2xl px-4 py-3 text-sm text-muted">No touches due today.</p>
+            <p className="glass rounded-2xl px-4 py-3 text-sm text-muted">Nobody needs a message or call today.</p>
           )}
         </>
       )}

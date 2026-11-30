@@ -4,7 +4,6 @@ import {
   CloudOff,
   Database,
   Lock,
-  Power,
   ShieldCheck,
   ShieldX,
   Webhook,
@@ -118,8 +117,8 @@ export default async function SafetyPage() {
         )}
         <ul className="space-y-1 text-xs text-muted">
           <li>• Signed-out visitors and people not on the team get nothing (break-in tested on a local copy).</li>
-          <li>• Owner: everything. Managers: read clients, log check-ins. Developers: nothing yet.</li>
-          <li>• No admin key in the app. Nothing can be deleted through the app.</li>
+          <li>• Owner: everything. Managers: clients and work, never billing. Client care (VA): client care, never amounts. Developers: only their own work. Sales: their own leads.</li>
+          <li>• No admin key in the app. Only the owner can delete for good, from Trash.</li>
         </ul>
         {db && member?.role === "owner" && privateFile && (
           <div className="space-y-2 border-t border-line pt-3">
@@ -275,10 +274,10 @@ export default async function SafetyPage() {
         <p className="flex gap-2">
           <Lock aria-hidden className="mt-0.5 size-4 shrink-0 text-violet" />
           <span>
-            <span className="font-semibold">Runs on this computer only.</span>{" "}
+            <span className="font-semibold">{roster.source === "database" ? "Sign-in required." : "Runs on this computer only."}</span>{" "}
             <span className="text-muted">
               {roster.source === "database"
-                ? "Sign-in requires a password and a two-factor code. Keep it on this Mac until it's properly hosted (Phase 5)."
+                ? "Every sign-in needs a password and a two-factor code, on every device."
                 : "There's no sign-in yet, so real data must never leave this Mac."}
             </span>
           </span>
@@ -286,7 +285,7 @@ export default async function SafetyPage() {
         <p className="flex gap-2">
           <ShieldX aria-hidden className="mt-0.5 size-4 shrink-0 text-violet" />
           <span className="text-muted">
-            Access rules are enforced by the database, not by the screen: owner sees everything, managers read clients and log check-ins, developers see nothing yet.
+            Access rules are enforced by the database, not by the screen. Owner: everything. Managers: clients and work, never billing. Client care (VA): client care, never amounts. Developers: only their own work. Sales: their own leads.
           </span>
         </p>
       </GlassCard>
@@ -356,21 +355,6 @@ export default async function SafetyPage() {
         </ul>
       </GlassCard>
 
-      <SectionTitle>Kill switch</SectionTitle>
-      <GlassCard className="flex items-center gap-3 opacity-70">
-        <Power aria-hidden className="size-5 shrink-0 text-muted" />
-        <p className="flex-1 text-sm text-muted">
-          Stops all data imports instantly. Arrives in Phase 5. It only affects this app and never
-          changes GoHighLevel.
-        </p>
-        <button
-          type="button"
-          disabled
-          className="min-h-9 cursor-not-allowed rounded-full border border-line px-3 text-xs font-semibold text-faint"
-        >
-          Not yet
-        </button>
-      </GlassCard>
       </Column>
       </Columns>
     </>

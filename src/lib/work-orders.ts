@@ -248,3 +248,50 @@ export function checkDraftDue(input: { today: string; aiDays: number | null | un
       : "Moved later: the work needs more time than that.";
   return { dueOn: earliest, moved: reason };
 }
+
+// ---------------------------------------------------------------------------
+// "Copy for Claude Code": a ready-to-paste prompt built from the work order itself.
+// No AI call, no cost, nothing sent: the developer copies it into their own Claude Code.
+// Emails and phone numbers are blanked; the client's business name stays (the developer
+// works on that client's site and already sees the name).
+// ---------------------------------------------------------------------------
+
+function withoutContacts(text: string): string {
+  return text
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}/g, "[email removed]")
+    .replace(/\(?[0-9]{3}\)?[-. ][0-9]{3}[-. ][0-9]{4}/g, "[phone removed]")
+    .trim();
+}
+
+export function claudeCodePrompt(
+  a: Pick<ClientAction, "title" | "kind" | "client" | "internal" | "dueOn" | "doneWhen" | "steps" | "stepsDone" | "notes" | "reviewNote" | "status" | "links">,
+): string {
+  const who = a.client ? a.client.name : a.internal ? "our own agency" : "no client set";
+  const steps = (a.steps ?? "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const lines: string[] = [
+    `Help me finish this ${a.kind === "issue" ? "issue" : "work order"} for ${who}.`,
+    "",
+    `Task: ${withoutContacts(a.title)}`,
+  ];
+  if (a.dueOn) lines.push(`Due: ${a.dueOn}`);
+  if (a.doneWhen) lines.push(`Done when: ${withoutContacts(a.doneWhen)}`);
+  if (steps.length) {
+    lines.push("", "Steps (from our work order):");
+    steps.forEach((s, i) => lines.push(`${i + 1}. [${(a.stepsDone ?? []).includes(i + 1) ? "x" : " "}] ${withoutContacts(s)}`));
+  }
+  if (a.notes) lines.push("", `Notes: ${withoutContacts(a.notes)}`);
+  if (a.reviewNote && a.status !== "review") lines.push("", `A manager sent it back with this note: ${withoutContacts(a.reviewNote)}`);
+  if (a.links?.length) lines.push("", "Links:", ...a.links.slice(0, 10).map((l) => `- ${l}`));
+  lines.push(
+    "",
+    "How to work:",
+    "- Start by telling me your plan in a few lines, then do it one step at a time.",
+    "- Only change what this task needs. Ask before deleting anything or touching anything live.",
+    "- Never put passwords, API keys or customer details in code or in your replies.",
+    "- At the end, list what you changed and how I can check it against the \"Done when\" above.",
+  );
+  return lines.join("\n");
+}

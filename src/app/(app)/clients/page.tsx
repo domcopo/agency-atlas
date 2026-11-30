@@ -435,7 +435,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
               ? money
                 ? "Monthly amounts are your plan amounts, not payments, and only you can see them. Payment status comes from Billing."
                 : "Plan tiers come from the owner. Amounts are owner-only."
-              : "Demo list. Add private-data/clients.json on this Mac to see your real clients."}
+              : "Demo list: made-up clients. Your real clients show when the database is connected."}
           </p>
         </div>
 

@@ -34,9 +34,6 @@ export default async function AuditsPage() {
         <p className="font-semibold">Sales → Audits</p>
         <p className="text-sm text-muted">Build, save and reopen custom audits (every rep&apos;s, for the owner and managers), and set spending caps and plan prices.</p>
       </GlassCard>
-      <p className="mt-4 px-1 text-[12px] text-faint">
-        Coming next: attach results to a saved audit, real-looking maps, then a Google Ads audit.
-      </p>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/format";
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label, caption = "Copy" }: { text: string; label: string; /** Button words (default "Copy"). */ caption?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
 
   async function copy() {
@@ -33,7 +33,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
       )}
     >
       {state === "copied" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
-      {state === "copied" ? "Copied" : state === "failed" ? "Blocked" : "Copy"}
+      {state === "copied" ? "Copied" : state === "failed" ? "Blocked" : caption}
     </button>
   );
 }

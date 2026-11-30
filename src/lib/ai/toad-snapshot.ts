@@ -344,6 +344,10 @@ export interface ToadDeveloperInput {
   contacts: ClientContactDates[];
   book: Codebook;
   staff: StaffBook;
+  /** Their role guide (Kit: starter text with the owner's/managers' edits), as written there. */
+  guide?: { title: string; body: string }[];
+  /** Their own personal goals (0036), not yet done. */
+  goals?: { goal: string; dueOn: string | null }[];
 }
 
 const isOpenItem = (a: ClientAction) => a.status !== "done" && !a.canceledAt && !a.archivedAt;
@@ -384,7 +388,11 @@ export function buildDeveloperToadFacts(input: ToadDeveloperInput, maxChars: num
         blocked_reason: text(a.blockedReason, 200),
         sent_back_times: a.sentBackCount ?? 0,
         review_note: text(a.reviewNote, 300),
+        done_when: text(a.doneWhen, 300),
       })),
+      // What the owner and managers expect of this role, and this person's own goals.
+      my_goals: (input.goals ?? []).slice(0, 10).map((g) => ({ goal: text(g.goal, 300), due: g.dueOn })),
+      my_role_guide: (input.guide ?? []).slice(0, 6).map((g) => ({ section: text(g.title, 80), text: text(g.body, 700) })),
       my_done_last_14_days: { count: done.length, titles: done.slice(0, 10).map((a) => text(a.title, 100)) },
       my_client_contacts: input.contacts.slice(0, 40).map((c) => {
         const s = contactSummary(c, today);
@@ -392,8 +400,10 @@ export function buildDeveloperToadFacts(input: ToadDeveloperInput, maxChars: num
       }),
     },
     [
+      ["my_role_guide", 3],
       ["my_client_contacts", 10],
       ["my_open_work", 15],
+      ["my_role_guide", 0],
       ["my_client_contacts", 0],
       ["my_open_work", 0],
     ],

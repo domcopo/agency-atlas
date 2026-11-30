@@ -169,7 +169,6 @@ export function textRequestWorstCase(opts: { task: string; data: unknown; maxOut
 // ---------------------------------------------------------------------------
 
 const str = { type: "string" } as const;
-const codes = { type: "array", items: str } as const;
 const obj = (properties: Record<string, unknown>) => ({
   type: "object",
   properties,
@@ -197,24 +196,6 @@ The client is coded C1; write [C1] where the business name goes. Keep [First nam
 - Match the tone note if there is one. Use the goal and next-ask notes if they fit.
 - For a text: under 60 words. For an email: under 120 words, no subject line.
 - Warm, plain words, no jargon, no exclamation marks. Never promise or invent results, rankings or numbers.`;
-
-export const BRIEFING_SCHEMA = obj({
-  headline: str,
-  priorities: { type: "array", items: obj({ title: str, why: str, clients: codes, when: { type: "string", enum: ["today", "this_week"] } }) },
-  risks: { type: "array", items: obj({ title: str, why: str, clients: codes }) },
-  upsells: { type: "array", items: obj({ title: str, why: str, clients: codes }) },
-  questions: { type: "array", items: obj({ question: str, why: str, clients: codes }) },
-  drafts: { type: "array", items: obj({ client: str, purpose: str, message: str }) },
-});
-
-export const BRIEFING_TASK = `Write today's briefing for the agency owner from the data below.
-- headline: one sentence on the most important thing today.
-- priorities: up to 6, most urgent first. Overdue check-ins, clients trending worse, at-risk and new clients, follow-ups the owner wrote.
-- risks: up to 5 clients or patterns that could cost revenue, with why.
-- upsells: up to 4 realistic ideas based on what clients already buy.
-- questions: up to 4 things the team should find out, where the data is missing.
-- drafts: up to 3 short check-in or follow-up messages for the most important clients ("client" is the code like C7).
-Keep each "why" to one or two sentences.`;
 
 export const PROFILE_SCHEMA = obj({
   summary: str,

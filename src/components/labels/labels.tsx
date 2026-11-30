@@ -4,7 +4,7 @@
 import { ArrowDownRight, ArrowUpRight, Minus } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn, describeChange, formatDate, formatUsd } from "@/lib/format";
-import type { Confidence, DataMode, Grade, HealthLevel, Metric, Revenue, Source, SubscriptionStatus } from "@/lib/types";
+import type { Confidence, Grade, HealthLevel, Metric, Revenue, Source, SubscriptionStatus } from "@/lib/types";
 
 const tone = {
   violet: "border-violet/30 bg-violet/12 text-violet",
@@ -108,14 +108,6 @@ export function SourceTag({ source }: { source: Source }) {
     <span className="text-[11px] text-faint">
       {sourceKindLabel[source.kind]} · {source.label} · {formatDate(source.retrievedAt)}
     </span>
-  );
-}
-
-export function DataModeBadge({ mode }: { mode: DataMode }) {
-  return mode === "mock" ? (
-    <Pill color="amber">MOCK DATA</Pill>
-  ) : (
-    <Pill color="lime">LIVE · READ-ONLY</Pill>
   );
 }
 

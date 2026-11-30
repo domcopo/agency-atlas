@@ -18,7 +18,7 @@ import { byImportance, EST_OPTIONS, isImportant, needsReview, parseSteps } from 
 import { buildOwnerSummary, findLeaks } from "@/lib/owner-summary";
 import type { RosterClient, WorkOrderDraft, WorkOrderDrafts } from "@/lib/types";
 import { findSecrets } from "@/lib/kit";
-import { asGuideRole, canEditGuide, GUIDE_LIMITS } from "@/lib/role-guides";
+import { asGuideRole, canEditGuide, GUIDE_LIMITS, mergeGuide } from "@/lib/role-guides";
 import { asIdeaStatus, checkGoal, checkIdea, IDEA_RULES } from "@/lib/ideas";
 import { matchClient } from "@/lib/billing";
 import {
@@ -42,6 +42,8 @@ import {
   getScout,
   getAiBudgetLeft,
   getDeveloperActions,
+  getGoals,
+  getRoleGuides,
   getLatestAuditRun,
   getSavedAudit,
   type SavedAudit,
@@ -2748,7 +2750,10 @@ async function toadLeadFacts(me: ToadAsker, question: unknown, history: unknown)
 
 /** Developers (Phase 3): their own work (my_work) and their clients' contact dates only. */
 async function toadDeveloperFacts(me: ToadAsker, question: unknown, history: unknown): Promise<ToadPrepared | { error: string }> {
-  const [work, contacts] = await Promise.all([getDeveloperActions(), getMyClientContacts()]);
+  const [work, contacts, guides, goals] = await Promise.all([getDeveloperActions(), getMyClientContacts(), getRoleGuides(), getGoals()]);
+  // Their role guide (starter text + saved edits) and their own open goals.
+  const guide = mergeGuide("developer", guides.edits).map((g) => ({ title: g.title, body: g.body }));
+  const myGoals = goals.mine.filter((g) => !g.doneAt).map((g) => ({ goal: g.goal, dueOn: g.dueOn }));
   // Codes for the clients on their own list only (they can't read the client list).
   const seen = new Map<string, string>();
   for (const a of work) if (a.client) seen.set(a.client.slug, a.client.name);
@@ -2758,7 +2763,7 @@ async function toadDeveloperFacts(me: ToadAsker, question: unknown, history: unk
   const staff = buildStaffBook(me.staffId ? [{ id: me.staffId, name: me.name }] : []);
   const q = cleanQuestion(question, book, staff);
   if (!q) return { error: "Type a question first." };
-  const facts = buildDeveloperToadFacts({ today: getToday(), askerCode: me.staffId ? (staff.codeOf.get(me.staffId) ?? null) : null, work, contacts, book, staff });
+  const facts = buildDeveloperToadFacts({ today: getToday(), askerCode: me.staffId ? (staff.codeOf.get(me.staffId) ?? null) : null, work, contacts, book, staff, guide, goals: myGoals });
   return { data: { question: q, conversation: cleanHistory(history, book, staff), facts }, book, staff, extra: [], screens: TOAD_SCREENS.developer };
 }
 

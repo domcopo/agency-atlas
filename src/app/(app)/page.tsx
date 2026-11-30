@@ -528,7 +528,7 @@ export default async function MissionControlPage() {
       : { label: "Paused clients", value: String(summary.pausedCount), source: "Client list", href: "/clients#paused", tone: "teal" },
     { label: "Active clients", value: String(summary.activeCount), source: "Client list", href: "/clients" },
     { label: "Overdue items", value: ops.ready ? String(overdueItems) : "–", source: "Follow-ups + issues", href: "/work", tone: overdueItems ? "rose" : "plain" },
-    { label: "At-risk clients", value: String(ops.counts.at_risk), source: "Health rules", href: "/clients#risk", tone: ops.counts.at_risk ? "rose" : "plain" },
+    { label: "At-risk clients", value: String(ops.counts.at_risk), source: "Health rules", href: "/clients#list", tone: ops.counts.at_risk ? "rose" : "plain" },
   ];
   // Hidden until tapped: sales numbers matter less than client work on Home.
   const pulseHidden: PulseTile[] = [

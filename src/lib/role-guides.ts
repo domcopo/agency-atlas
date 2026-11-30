@@ -18,7 +18,6 @@ export const GUIDE_PARTS: { key: GuidePartKey; label: string }[] = [
   { key: "goals", label: "Your goals" },
   { key: "how_to", label: "How to use Atlas" },
 ];
-export const guidePartLabel = (k: GuidePartKey) => GUIDE_PARTS.find((p) => p.key === k)?.label ?? k;
 
 export const ROLE_LABELS: Record<MemberRole, string> = {
   owner: "Owner",

@@ -77,6 +77,3 @@ export function deckPages(sections: readonly AuditSectionId[]): DeckPageKey[] {
   return pages;
 }
 
-export function sectionLabel(id: AuditSectionId): string {
-  return AUDIT_SECTIONS.find((s) => s.id === id)?.label ?? id;
-}

@@ -46,7 +46,7 @@ export default async function GrowthPage() {
           SEO Watcher <Activity aria-hidden className="size-3.5 text-violet" />
         </p>
         <p className="text-sm font-semibold">Rankings board: trends, movers, rising competitors, easy markets</p>
-        <p className="text-[11px] text-faint">Preview with sample data; real watching comes next</p>
+        <p className="text-[11px] text-faint">Rankings for the clients you watch, checked on each client&apos;s schedule</p>
       </GlassCard>
 
       {!samples && (
@@ -60,13 +60,16 @@ export default async function GrowthPage() {
       {/* Wide screens: the three shortcuts sit in one row. */}
       <div className="lg:grid lg:grid-cols-3 lg:gap-4">
       <div className="grid grid-cols-2 gap-3 lg:contents">
+        {/* Case studies: hidden until there's at least one real one. */}
+        {(samples || businesses.length > 0) && (
         <GlassCard href="/growth/dex" label="Open case studies (Business Dex)" padding="tight" className="space-y-1">
           <p className="flex items-center justify-between text-[11px] text-muted">
             Case studies <Layers aria-hidden className="size-3.5 text-violet" />
           </p>
           <p className="font-display text-2xl font-bold">{businesses.length}</p>
-          <p className="text-[11px] text-faint">{samples ? "Sample: 12 months of history each" : "None yet"}</p>
+          <p className="text-[11px] text-faint">{samples ? "Sample: 12 months of history each" : "Real case studies"}</p>
         </GlassCard>
+        )}
         <GlassCard href="/growth/surveys" label="Open survey question bank" padding="tight" className="space-y-1">
           <p className="flex items-center justify-between text-[11px] text-muted">
             Survey questions <ClipboardList aria-hidden className="size-3.5 text-teal" />
@@ -81,7 +84,7 @@ export default async function GrowthPage() {
           SEO audits <FileSearch aria-hidden className="size-3.5 text-sky" />
         </p>
         <p className="text-sm font-semibold">Eight-page audit for a client or prospect</p>
-        <p className="text-[11px] text-faint">Template preview ready; live data comes next</p>
+        <p className="text-[11px] text-faint">Request, run and open audits in Sales → Audits</p>
       </GlassCard>
       </div>
 
@@ -121,6 +124,8 @@ export default async function GrowthPage() {
         </>
       )}
 
+      {samples && (
+      <>
       <SectionTitle>How this gets real</SectionTitle>
       <GlassCard padding="none">
         <ol className="divide-y divide-line text-sm">
@@ -144,6 +149,8 @@ export default async function GrowthPage() {
           </p>
         )}
       </GlassCard>
+      </>
+      )}
 
       {samples && (
         <>

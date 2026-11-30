@@ -13,7 +13,8 @@ import { DeveloperButtons } from "@/components/cards/DeveloperButtons";
 import { cn } from "@/lib/format";
 import { developerSections, dueLabel, dueWhen, kindLabel, minutesLabel, parseSteps, promiseMissed, stepProgress } from "@/lib/ops";
 import type { ClientAction } from "@/lib/types";
-import { DEADLINE_STYLE, deadlineColor } from "@/lib/work-orders";
+import { claudeCodePrompt, DEADLINE_STYLE, deadlineColor } from "@/lib/work-orders";
+import { CopyButton } from "@/components/cards/CopyButton";
 import { clientLabel } from "@/lib/agency";
 
 export function DeveloperWork({ items, today, readOnly = false, stepsReady = true }: { items: ClientAction[]; today: string; readOnly?: boolean; stepsReady?: boolean }) {
@@ -146,6 +147,13 @@ function Card({ a, today, readOnly, stepsReady, open }: { a: ClientAction; today
                   Open conversation <ExternalLink aria-hidden className="size-3" />
                 </a>
               )}
+            </p>
+          )}
+
+          {a.status !== "review" && a.kind !== "follow_up" && (
+            <p className="flex flex-wrap items-center gap-2 text-[11px] text-faint">
+              <CopyButton text={claudeCodePrompt(a)} label={`Copy a Claude Code prompt for: ${a.title}`} caption="Copy for Claude Code" />
+              Paste into Claude Code to start. Free; nothing is sent from Atlas.
             </p>
           )}
 
