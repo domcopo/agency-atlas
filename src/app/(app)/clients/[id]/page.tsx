@@ -187,7 +187,7 @@ export default async function ClientPage({ params }: Props) {
       )}
 
       {canCareEdit && isCurrent && (
-        <details className="glass mt-2.5 rounded-3xl px-4 py-1">
+        <details id="log-contact" className="glass mt-2.5 scroll-mt-16 rounded-3xl px-4 py-1">
           <summary className="pressable flex min-h-11 cursor-pointer list-none items-center text-sm font-semibold text-violet">
             + Log a contact (call, message, check-in…)
           </summary>

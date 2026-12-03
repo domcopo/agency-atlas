@@ -2,7 +2,7 @@
 // Pure and tested (tests/journey-line.test.ts): layout, dot states, card picking and the
 // full-pipeline grouping. No database, no React. All names in tests are fictional.
 
-import { GROW_STAGE, JOURNEY_STAGES, touchByStep, type JourneyState, type JourneySteps, type TouchChannel } from "@/lib/journey";
+import { GROW_STAGE, JOURNEY_STAGES, touchByStep, type JourneyState, type JourneySteps, type TouchChannel, type TouchLog } from "@/lib/journey";
 import { nameKey } from "@/lib/scout";
 import type { GhlContactTimes, HealthLevel, Service } from "@/lib/types";
 
@@ -69,6 +69,8 @@ export interface LineClient {
   lastLogged?: string;
   /** Day they became a client (places Grow clients on the long-term line). */
   startDate?: string;
+  /** Their logged journey touches (for "touches in the last 30 days"). */
+  touches?: TouchLog[];
 }
 
 export interface LineDot {
@@ -81,6 +83,8 @@ export interface LineDot {
   due: string;
   timing: DotTiming;
   reachedOut: boolean;
+  /** No team contact for longer than the pace limit (see PACE_RULES). */
+  quiet: boolean;
 }
 
 export interface DotCluster {
@@ -119,6 +123,54 @@ export function reachedOut(ghl: GhlContactTimes | undefined, lastLogged: string 
   return { at: day };
 }
 
+// ---------------------------------------------------------------------------
+// Check-in pace (owner, 2026-12-03): how often the team is actually in touch, so nobody goes
+// quiet between planned touches. Our contact only: logged in Atlas, or an outgoing call or
+// message in GoHighLevel (times only). The client reaching out doesn't count.
+// ---------------------------------------------------------------------------
+
+export const PACE_RULES = {
+  /** No team contact for longer than this many days = "Quiet" (first 90 days). */
+  quietDaysOnboarding: 7,
+  /** The same for Grow clients (after the first 90 days, or not restarted yet). */
+  quietDaysGrow: 14,
+  /** "Touches in the last N days". */
+  windowDays: 30,
+} as const;
+
+export interface ContactPace {
+  /** Newest team contact (day), or null when none is known. */
+  last: string | null;
+  daysSince: number | null;
+  /** Journey touches done in the last PACE_RULES.windowDays days (skips and unanswered calls don't count). */
+  recent: number;
+  /** The quiet limit that applies to this client, in days. */
+  limit: number;
+  quiet: boolean;
+}
+
+const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+export function contactPace(input: { lastLogged?: string; ghl?: GhlContactTimes; touches?: TouchLog[]; mode: "onboarding" | "grow"; today: string }): ContactPace {
+  const { today } = input;
+  const done = (input.touches ?? []).filter((t) => t.status === "done" && t.happenedOn <= today);
+  const last =
+    [input.lastLogged, input.ghl?.lastOutboundAt?.slice(0, 10), ...done.map((t) => t.happenedOn)]
+      .filter((d): d is string => Boolean(d) && d! <= today)
+      .sort()
+      .pop() ?? null;
+  const daysSince = last ? dayDiff(last, today) : null;
+  const recent = done.filter((t) => dayDiff(t.happenedOn, today) < PACE_RULES.windowDays).length;
+  const limit = input.mode === "onboarding" ? PACE_RULES.quietDaysOnboarding : PACE_RULES.quietDaysGrow;
+  return { last, daysSince, recent, limit, quiet: daysSince === null || daysSince > limit };
+}
+
+/** "Last team contact 9 days ago · 4 touches in 30 days". */
+export function paceLabel(p: ContactPace): string {
+  const when = p.daysSince === null ? "No team contact logged" : p.daysSince === 0 ? "Last team contact today" : `Last team contact ${p.daysSince} day${p.daysSince === 1 ? "" : "s"} ago`;
+  return `${when} · ${p.recent} touch${p.recent === 1 ? "" : "es"} in ${PACE_RULES.windowDays} days`;
+}
+
 /** One dot per tracked client, grouped by where they sit (a tick, or Grow). Left to right. */
 export function placeDots(clients: LineClient[], journeys: Map<string, JourneyState>, steps: JourneySteps, today: string): DotCluster[] {
   const { ticks, growX } = lineLayout(steps);
@@ -140,6 +192,7 @@ export function placeDots(clients: LineClient[], journeys: Map<string, JourneySt
       due: j.next.due,
       timing: dotTiming(j.next, today),
       reachedOut: Boolean(reachedOut(c.ghl, c.lastLogged, today)),
+      quiet: contactPace({ ...c, mode: j.mode, today }).quiet,
     });
     clusters.set(key, cluster);
   }
@@ -272,12 +325,13 @@ export function longStageCounts(clusters: DotCluster[]): { total: number; overdu
 // Action cards
 // ---------------------------------------------------------------------------
 
-export type CardKind = "overdue" | "reached_out" | "today" | "risk" | "request" | "upcoming";
-const KIND_ORDER: Record<CardKind, number> = { overdue: 0, reached_out: 1, today: 2, risk: 3, request: 4, upcoming: 5 };
+export type CardKind = "overdue" | "reached_out" | "today" | "quiet" | "risk" | "request" | "upcoming";
+const KIND_ORDER: Record<CardKind, number> = { overdue: 0, reached_out: 1, today: 2, quiet: 3, risk: 4, request: 5, upcoming: 6 };
 export const CARD_TAG: Record<CardKind, string> = {
   overdue: "Overdue",
   reached_out: "Reached out",
   today: "Due today",
+  quiet: "Quiet",
   risk: "At risk",
   request: "Needs a decision",
   upcoming: "Coming up",
@@ -299,13 +353,16 @@ export interface ActionCard {
    * The one main button:
    * - mark_sent: a text or email touch (records it in Atlas; nothing is sent);
    * - log_call: a call or video touch (opens the client to pick talked / no answer);
-   * - open: open the client; review: the owner/manager decides a VA request.
+   * - open: open the client; review: the owner/manager decides a VA request;
+   * - check_in: a quiet client (opens the client page to log a quick check-in).
    */
-  button: "mark_sent" | "log_call" | "open" | "review";
+  button: "mark_sent" | "log_call" | "open" | "review" | "check_in";
   channel: TouchChannel | null;
   vip: boolean;
   ownerId: string | null;
   ownerName: string | null;
+  /** How often the team has been in touch (null when the client isn't on the journey). */
+  pace: ContactPace | null;
 }
 
 export interface CardRisk {
@@ -324,7 +381,8 @@ const REQUEST_WORDS = { active: "bring back", paused: "pause", canceled: "mark l
 
 /**
  * Cards for clients that need action now, one per client (the most urgent reason wins; the
- * rest become tags). Order: overdue (oldest first), reached out, due today, risk, request;
+ * rest become tags). Order: overdue (oldest first), reached out, due today, quiet (no team
+ * contact for longer than PACE_RULES allows), risk, request;
  * then the order the clients came in (pass them sorted by importance: VIP, top tier…).
  */
 export function actionCards(input: {
@@ -346,7 +404,11 @@ export function actionCards(input: {
     list.push({ kind, due, card });
     byClient.set(slug, list);
   };
-  const base = (c: LineClient) => ({ slug: c.slug, name: c.name, vip: Boolean(c.vip), ownerId: c.ownerId ?? null, ownerName: c.ownerName ?? null, stage: journeys.get(c.slug)?.stage ?? null });
+  const paceOf = (c: LineClient) => {
+    const j = journeys.get(c.slug);
+    return j ? contactPace({ ...c, mode: j.mode, today }) : null;
+  };
+  const base = (c: LineClient) => ({ slug: c.slug, name: c.name, vip: Boolean(c.vip), ownerId: c.ownerId ?? null, ownerName: c.ownerName ?? null, stage: journeys.get(c.slug)?.stage ?? null, pace: paceOf(c) });
 
   for (const c of input.clients) {
     const j = journeys.get(c.slug);
@@ -376,6 +438,18 @@ export function actionCards(input: {
         touchTitle: null,
         context: `The client ${how} on ${formatDay(out.at)} (GoHighLevel time) · no team contact since`,
         button: "open",
+        channel: null,
+      });
+    }
+    const pace = paceOf(c);
+    if (pace?.quiet) {
+      add(c.slug, "quiet", pace.last ?? "", {
+        ...base(c),
+        id: `quiet-${c.slug}`,
+        step: null,
+        touchTitle: null,
+        context: `${pace.daysSince === null ? "No team contact logged yet" : `No team contact in ${pace.daysSince} days`} (aim: at least every ${pace.limit} days)${n ? ` · next touch ${formatDay(n.due)}` : ""}`,
+        button: "check_in",
         channel: null,
       });
     }
@@ -430,7 +504,7 @@ export function actionCards(input: {
   cards.sort(
     (a, b) =>
       KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
-      (a.kind === "overdue" || a.kind === "upcoming" ? a.due.localeCompare(b.due) : 0) ||
+      (a.kind === "overdue" || a.kind === "upcoming" || a.kind === "quiet" ? a.due.localeCompare(b.due) : 0) ||
       (order.get(a.slug) ?? 1e9) - (order.get(b.slug) ?? 1e9) ||
       a.name.localeCompare(b.name),
   );

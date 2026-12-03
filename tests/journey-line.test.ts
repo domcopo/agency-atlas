@@ -15,7 +15,7 @@ import {
   type JourneyState,
   type JourneyStepRow,
 } from "@/lib/journey";
-import { actionCards, auditForClient, CARDS_SHOWN, LONG_END, longLineLayout, longMarkFor, longStageCounts, placeLongDots, clusterTiming, dotInitials, lineLayout, parsePipelineFilters, pipelineGroups, placeDots, reachedOut, stageCounts, type LineClient } from "@/lib/journey-line";
+import { actionCards, auditForClient, CARDS_SHOWN, contactPace, PACE_RULES, paceLabel, LONG_END, longLineLayout, longMarkFor, longStageCounts, placeLongDots, clusterTiming, dotInitials, lineLayout, parsePipelineFilters, pipelineGroups, placeDots, reachedOut, stageCounts, type LineClient } from "@/lib/journey-line";
 import type { GhlContactTimes } from "@/lib/types";
 
 const ROOT = join(__dirname, "..");
@@ -148,10 +148,11 @@ describe("the Journey Line layout", () => {
   });
 });
 
+// a, b and c were contacted yesterday, so none of them is "Quiet" (Quiet has its own tests below).
 const clients: LineClient[] = [
-  { slug: "a", name: "Alpha Roofing (fictional)", services: ["SEO"], ownerId: "s1", ownerName: "Rep (sample)", vip: true, health: "healthy" },
-  { slug: "b", name: "Bravo Plumbing (fictional)", services: ["SEO", "Ads"], ownerId: "s2", health: "at_risk" },
-  { slug: "c", name: "Charlie HVAC (fictional)", services: ["Website"], health: "watch" },
+  { slug: "a", name: "Alpha Roofing (fictional)", services: ["SEO"], ownerId: "s1", ownerName: "Rep (sample)", vip: true, health: "healthy", lastLogged: "2026-11-24" },
+  { slug: "b", name: "Bravo Plumbing (fictional)", services: ["SEO", "Ads"], ownerId: "s2", health: "at_risk", lastLogged: "2026-11-24" },
+  { slug: "c", name: "Charlie HVAC (fictional)", services: ["Website"], health: "watch", lastLogged: "2026-11-24" },
   { slug: "d", name: "Delta Electric (fictional)", services: ["SEO"], ownerId: "s1", ghl: ghl({ lastInboundAt: "2026-11-24T15:00:00Z", lastOutboundAt: "2026-11-20T15:00:00Z", lastChannel: "call" }), lastLogged: "2026-11-20" },
 ];
 const journeys = new Map<string, JourneyState>([
@@ -240,6 +241,69 @@ describe("action cards", () => {
     ]);
     expect(all[3]).toMatchObject({ step: 12, stage: 2, context: expect.stringMatching(/^Due /) });
     expect(all[2]).toMatchObject({ stage: 0 });
+  });
+});
+
+describe("check-in pace and Quiet (owner, 2026-12-03)", () => {
+  const done = (happenedOn: string, step = 1) => ({ step, status: "done" as const, happenedOn });
+
+  it("counts our contact only: logged in Atlas, an outgoing GoHighLevel time, or a done touch", () => {
+    expect(contactPace({ lastLogged: "2026-11-20", mode: "onboarding", today }).last).toBe("2026-11-20");
+    expect(contactPace({ lastLogged: "2026-11-10", ghl: ghl({ lastOutboundAt: "2026-11-22T10:00:00Z" }), mode: "onboarding", today }).last).toBe("2026-11-22");
+    expect(contactPace({ touches: [done("2026-11-23")], mode: "onboarding", today }).last).toBe("2026-11-23");
+    // The client calling us is not team contact.
+    expect(contactPace({ ghl: ghl({ lastInboundAt: "2026-11-24T10:00:00Z" }), mode: "onboarding", today })).toMatchObject({ last: null, daysSince: null, quiet: true });
+    // Dates in the future are ignored.
+    expect(contactPace({ lastLogged: "2026-12-30", mode: "onboarding", today }).last).toBeNull();
+  });
+
+  it("is quiet past 7 days in the first 90 days and past 14 days in Grow", () => {
+    expect(PACE_RULES).toMatchObject({ quietDaysOnboarding: 7, quietDaysGrow: 14, windowDays: 30 });
+    expect(contactPace({ lastLogged: "2026-11-18", mode: "onboarding", today })).toMatchObject({ daysSince: 7, quiet: false, limit: 7 });
+    expect(contactPace({ lastLogged: "2026-11-17", mode: "onboarding", today })).toMatchObject({ daysSince: 8, quiet: true });
+    expect(contactPace({ lastLogged: "2026-11-11", mode: "grow", today })).toMatchObject({ daysSince: 14, quiet: false, limit: 14 });
+    expect(contactPace({ lastLogged: "2026-11-10", mode: "grow", today })).toMatchObject({ daysSince: 15, quiet: true });
+  });
+
+  it("counts done touches in the last 30 days; skips and unanswered calls don't count", () => {
+    const p = contactPace({
+      touches: [done("2026-11-25", 3), done("2026-10-27", 2), done("2026-10-26", 1), { step: 4, status: "skipped", happenedOn: "2026-11-20" }, { step: 5, status: "attempt", happenedOn: "2026-11-21" }],
+      mode: "onboarding",
+      today,
+    });
+    expect(p.recent).toBe(2); // Nov 25 and Oct 27 (29 days ago); Oct 26 is 30 days ago
+    expect(paceLabel(p)).toBe("Last team contact today · 2 touches in 30 days");
+    expect(paceLabel(contactPace({ mode: "grow", today }))).toBe("No team contact logged · 0 touches in 30 days");
+  });
+
+  it("a quiet client gets a Quiet card (after due today, before risks), longest-quiet first", () => {
+    const quietClients: LineClient[] = [
+      { slug: "q1", name: "Quiet One (fictional)", services: ["SEO"], lastLogged: "2026-11-15" },
+      { slug: "q2", name: "Quiet Two (fictional)", services: ["SEO"] },
+      { slug: "ok", name: "Busy Three (fictional)", services: ["SEO"], lastLogged: "2026-11-24" },
+    ];
+    const j = new Map<string, JourneyState>([
+      ["q1", journeyState({ startedOn: "2026-10-16", placedStep: 12, touches: [], today })],
+      ["q2", journeyState({ startedOn: "2026-10-16", placedStep: 12, touches: [], today })],
+      ["ok", journeyState({ startedOn: "2026-10-16", placedStep: 12, touches: [], today })],
+    ]);
+    const out = actionCards({ clients: quietClients, journeys: j, steps: DEFAULT_STEPS, risks: [{ slug: "ok", problem: "x", severity: "high" }], requests: [], today, formatDay: fmt, upcoming: true });
+    expect(out.map((c) => [c.slug, c.kind])).toEqual([
+      ["q2", "quiet"],
+      ["q1", "quiet"],
+      ["ok", "risk"],
+    ]);
+    expect(out[0]).toMatchObject({ button: "check_in", step: null, context: expect.stringMatching(/^No team contact logged yet \(aim: at least every 7 days\) · next touch /) });
+    expect(out[1]!.context).toMatch(/^No team contact in 10 days/);
+    expect(out[2]!.pace).toMatchObject({ daysSince: 1, quiet: false });
+    // A due touch still wins; Quiet becomes a tag on it.
+    const due = actionCards({ clients: [quietClients[1]!], journeys: new Map([["q2", journeyState({ startedOn: "2026-11-25", touches: [], today })]]), steps: DEFAULT_STEPS, risks: [], requests: [], today, formatDay: fmt });
+    expect(due[0]).toMatchObject({ kind: "today", also: ["quiet"] });
+  });
+
+  it("dots know who is quiet", () => {
+    const cl = placeDots([{ slug: "q", name: "Quiet (fictional)", services: ["SEO"] }], new Map([["q", journeyState({ startedOn: "2026-10-16", placedStep: 12, touches: [], today })]]), DEFAULT_STEPS, today);
+    expect(cl[0]!.dots[0]).toMatchObject({ quiet: true });
   });
 });
 

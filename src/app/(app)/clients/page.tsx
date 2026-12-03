@@ -20,6 +20,7 @@ import {
   getActions,
   getBilling,
   getCareToday,
+  getCareTouches,
   getClientCareInfo,
   getClientHealth,
   getJourneys,
@@ -70,7 +71,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   const withHealth = (await getRoster()).map((c) => ({ c, h: getClientHealth(c, actions) }));
   // Owner only (null for everyone else; the database also returns them nothing).
   const billing = await getBilling();
-  const [winLoss, rosterSource, journeys, { steps }, careInfo] = await Promise.all([getWinLoss(6), getRosterSource(), getJourneys(), getJourneySteps(), getClientCareInfo()]);
+  const [winLoss, rosterSource, journeys, { steps }, careInfo, careTouches] = await Promise.all([getWinLoss(6), getRosterSource(), getJourneys(), getJourneySteps(), getClientCareInfo(), getCareTouches()]);
   const rows: RosterRow[] = withHealth.map(({ c, h }) => ({
     ...c,
     tenure: describeTenure(c.startDate, today),
@@ -114,12 +115,13 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
     ghl: c.ghl,
     lastLogged: c.lastLogged,
     startDate: c.startDate,
+    touches: c.dbId ? careTouches.byClient.get(c.dbId) : undefined,
   }));
   const layout = lineLayout(steps);
   const clusters = journeys.ready ? placeDots(lineClients, journeys.bySlug, steps, today) : [];
   const counts = stageCounts(clusters);
   const dots = clusters.flatMap((cl) => cl.dots);
-  const totals = { overdue: dots.filter((d) => d.timing === "overdue").length, today: dots.filter((d) => d.timing === "today").length, reached: dots.filter((d) => d.reachedOut).length };
+  const totals = { overdue: dots.filter((d) => d.timing === "overdue").length, today: dots.filter((d) => d.timing === "today").length, reached: dots.filter((d) => d.reachedOut).length, quiet: dots.filter((d) => d.quiet).length };
   const requests = lead ? (await getVaRequests()).filter((r) => r.status === "waiting") : [];
   const reasonLabel = (r: string) => (r === "back" ? "Back to active" : (STATUS_REASONS.find(([k]) => k === r)?.[1] ?? "Other"));
   const bySlug = new Map(active.map(({ c }) => [c.id, c]));
@@ -342,7 +344,8 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
                 <p className="mb-2 text-[11px] text-muted" aria-live="polite">
                   <span className={cn(totals.overdue > 0 && "font-semibold text-rose")}>{totals.overdue} overdue</span> ·{" "}
                   <span className={cn(totals.today > 0 && "font-semibold text-amber")}>{totals.today} due today</span> ·{" "}
-                  <span className={cn(totals.reached > 0 && "font-semibold text-violet")}>{totals.reached} reached out</span> · {dots.length} on the line
+                  <span className={cn(totals.reached > 0 && "font-semibold text-violet")}>{totals.reached} reached out</span> ·{" "}
+                  <span className={cn(totals.quiet > 0 && "font-semibold text-amber")}>{totals.quiet} quiet</span> · {dots.length} on the line
                 </p>
                 <JourneyLine
                   segments={layout.segments.map((s) => ({ ...s, ...counts[s.stage]! }))}

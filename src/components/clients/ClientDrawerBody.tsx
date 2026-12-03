@@ -8,7 +8,7 @@ import { JourneyCard } from "@/components/cards/JourneyCard";
 import { getAudits, getCareTouches, getClientCareInfo, getMember } from "@/lib/data-source";
 import { cn, describeTenure, formatDate } from "@/lib/format";
 import { deliverableLabel, JOURNEY_STAGES, missingIntake, type JourneyState, type JourneySteps, type Tick } from "@/lib/journey";
-import { auditForClient } from "@/lib/journey-line";
+import { auditForClient, contactPace, PACE_RULES } from "@/lib/journey-line";
 import { canCare, isLead } from "@/lib/roles";
 import type { RosterClient } from "@/lib/types";
 
@@ -34,6 +34,7 @@ export async function ClientDrawerBody({ client, journey, steps, today, sample }
   const info = client.dbId ? careInfo.byClient.get(client.dbId) : undefined;
   const audit = me && isLead(me.role) && audits.ready ? auditForClient(client.name, audits.audits.map((a) => ({ ...a, company: a.intake?.company ?? null }))) : null;
   const started = journey?.startedOn ?? null;
+  const pace = journey ? contactPace({ lastLogged: client.lastLogged, ghl: client.ghl, touches: client.dbId ? touches.byClient.get(client.dbId) : undefined, mode: journey.mode, today }) : null;
 
   return (
     <div className="space-y-4">
@@ -51,7 +52,8 @@ export async function ClientDrawerBody({ client, journey, steps, today, sample }
               ["Backup", client.backupName ?? "None"],
               ["Client since", `${formatDate(client.startDate)} (${describeTenure(client.startDate, today)})`],
               ["Journey", journey ? (journey.mode === "grow" ? "Grow (monthly rhythm)" : `${JOURNEY_STAGES[journey.stage]} · ${journey.handled} of 27 touches`) : "Not on the journey"],
-              ["Last team contact", client.lastLogged ? formatDate(client.lastLogged) : "None logged"],
+              ["Last team contact", pace?.last ? formatDate(pace.last) : client.lastLogged ? formatDate(client.lastLogged) : "None logged"],
+              ["Check-in pace", pace ? `${pace.recent} touch${pace.recent === 1 ? "" : "es"} in ${PACE_RULES.windowDays} days${pace.quiet ? ` · Quiet (aim: every ${pace.limit} days)` : ""}` : "Not on the journey"],
               ["Last from the client", client.ghl?.lastInboundAt ? `${formatDate(client.ghl.lastInboundAt.slice(0, 10))} (GoHighLevel time)` : "Unknown"],
             ] as const
           ).map(([k, v]) => (

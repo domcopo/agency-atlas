@@ -6,14 +6,14 @@
 // send; tapping it opens the client drawer. At most 5 before "Show more". "Mark sent" only RECORDS the touch in Atlas (the rep sends it
 // from GoHighLevel or their phone first). Nothing is ever sent from the app.
 
-import { AlertTriangle, CalendarClock, CheckCircle2, Clock, HeartPulse, Inbox, MessageCircle } from "lucide-react";
+import { AlertTriangle, CalendarClock, CheckCircle2, Clock, HeartPulse, Hourglass, Inbox, MessageCircle } from "lucide-react";
 import Link from "next/link";
 import { useActionState, useEffect, useRef, useState } from "react";
 import { logTouch } from "@/app/actions";
 import { CopyButton } from "@/components/cards/CopyButton";
 import { cn } from "@/lib/format";
 import { JOURNEY_STAGES } from "@/lib/journey";
-import { CARD_TAG, CARDS_SHOWN, type ActionCard, type CardKind } from "@/lib/journey-line";
+import { CARD_TAG, CARDS_SHOWN, PACE_RULES, paceLabel, type ActionCard, type CardKind } from "@/lib/journey-line";
 import { STAGE_COLORS, STAGE_TEXT } from "./dot-style";
 
 export type ActionCardView = ActionCard & {
@@ -31,6 +31,7 @@ const KIND_LOOK: Record<CardKind, { Icon: typeof Clock; tone: string }> = {
   overdue: { Icon: AlertTriangle, tone: "text-rose border-rose/40 bg-rose/10" },
   reached_out: { Icon: MessageCircle, tone: "text-violet border-violet/40 bg-violet/10" },
   today: { Icon: Clock, tone: "text-amber border-amber/40 bg-amber/10" },
+  quiet: { Icon: Hourglass, tone: "text-amber border-amber/40 bg-amber/10" },
   risk: { Icon: HeartPulse, tone: "text-rose border-rose/40 bg-rose/10" },
   request: { Icon: Inbox, tone: "text-violet border-violet/40 bg-violet/10" },
   upcoming: { Icon: CalendarClock, tone: "text-muted border-line bg-white/5" },
@@ -98,7 +99,7 @@ export function ActionCards({ cards, clientHref, staffId }: { cards: ActionCardV
           {all ? "Show fewer" : `Show ${list.length - CARDS_SHOWN} more`}
         </button>
       )}
-      <p className="mt-1.5 px-1 text-[11px] text-faint">Tap a client for their profile, what to say and the copy-only draft. Nothing sends from Atlas: send from GoHighLevel or your phone, then tap Mark sent to record it.</p>
+      <p className="mt-1.5 px-1 text-[11px] text-faint">Tap a client for their profile, what to say and the copy-only draft. &ldquo;Quiet&rdquo; = no team contact for over {PACE_RULES.quietDaysOnboarding} days in the first 90 days ({PACE_RULES.quietDaysGrow} days after), longest-quiet first. Nothing sends from Atlas: send from GoHighLevel or your phone, then tap Mark sent to record it.</p>
     </section>
   );
 }
@@ -139,6 +140,8 @@ function Card({ c, index, clientHref, onSent }: { c: ActionCardView & { leaving?
           </span>
         )}
         <span className="block truncate text-[11px] text-muted">{c.context}</span>
+        {c.pace && c.kind !== "quiet" && <span className={cn("block truncate text-[11px]", c.pace.quiet ? "text-amber" : "text-faint")}>{paceLabel(c.pace)}</span>}
+        {c.pace && c.kind === "quiet" && <span className="block truncate text-[11px] text-faint">{paceLabel(c.pace).split(" · ")[1]}</span>}
         {c.say && (
           <span className="mt-0.5 line-clamp-2 text-[11px] text-ink/80">
             <span className="font-semibold text-faint">Send: </span>
@@ -158,6 +161,12 @@ const primaryCls = "pressable inline-flex min-h-10 items-center rounded-xl px-3 
 
 function Primary({ c, href, onSent }: { c: ActionCardView; href: string; onSent: () => void }) {
   if (c.button === "mark_sent" && c.clientDbId && c.step !== null) return <MarkSent c={c} onSent={onSent} />;
+  if (c.button === "check_in")
+    return (
+      <Link href={`/clients/${encodeURIComponent(c.slug)}#log-contact`} className={cn(primaryCls, "border border-amber/50 text-amber")}>
+        Log check-in
+      </Link>
+    );
   if (c.button === "review")
     return (
       <Link href="/#va-req-h" className={cn(primaryCls, "border border-violet/50 text-violet")}>
