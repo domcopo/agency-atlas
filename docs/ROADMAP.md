@@ -152,3 +152,55 @@ each morning.
 
 **Expected running cost after Phase 5**: about $45/month hosting + database, plus
 the AI budget you set (default $10/month).
+
+---
+
+## Parked ideas (discussed 2026-12-05, NOT approved yet)
+
+These are ideas the owner wants, written down so the developer and Claude Code know
+about them. **None is approved to build.** Each one needs its own plan doc and the
+owner's OK first (phase gate). The order below is the suggested order.
+
+1. **Results ledger + niche patterns (strongest idea, plan first).** Per client, per
+   month: niche, market, services, ad spend, leads, cost per lead, booked, closed, and
+   which landing page / funnel / ad copy was used. Every number labeled with its source
+   (verified / client-reported / estimated / unknown). Plain tested code does the math,
+   compares niches, and finds high and low performers; the AI only *explains* the
+   patterns, using client codes. One row per client per month (unique key), so nothing
+   is counted twice. This is the agency's own data and the base for case studies.
+   Case studies shown outside the agency need the client's written OK and must hide
+   anything identifying.
+2. **"Memory" from our data, not from the AI.** No AI writes its own memory. Instead:
+   the results ledger, client memory, check-ins and a decisions log are the memory, and
+   each AI call gets a fresh, name-coded slice of them. Duplicate checks use the
+   existing name-key matching (`nameKey`) and unique keys in the database.
+3. **Per-bot instructions.** One doc listing every AI helper, what it does, and its
+   instructions; then owner-editable "house rules" per bot (tone, never promise
+   rankings, etc.), stored like the role guides. Shared rules stay in
+   `src/lib/ai/client.ts`.
+4. **Bots hub.**
+   - *Part A (read-only, no migration):* a page for owners and managers with one card per
+     AI helper, recent runs, success rate, spend this month, and an animated "bot room"
+     (turned off for reduced motion). Built from the existing `ai_usage` log. Run
+     buttons may start the same helpers the app already has, nothing new. Can start after
+     the Week 1–2 starter task if the owner wants.
+   - *Part B (owner only, migration):* edit a bot's house rules, set its monthly cap,
+     switch it on or off. New table with RLS, `aal2` and break-in tests.
+5. **Longer-running bots, in waves.** Wave 1: scheduled, read-only bots that write a
+   report or suggestions (like SEO Watcher schedules). Wave 2: multi-step research with
+   read-only lookups (DataForSEO) and spending caps. Wave 3: bots that prepare drafts
+   into an approval queue. Never: bots that change GoHighLevel or act on clients alone.
+6. **Sending (on hold; drafts stay the default).** Today the rule is "the app never
+   sends". If changed, in waves, each a separate owner decision that updates
+   `CLAUDE.md` rule 5: (a) drafts + "Mark sent" + track the outcome (reply, booked,
+   closed) — do this first, measurement comes before sending; (b) a person taps Send
+   on each message, through a separate email service (never GoHighLevel), to a small
+   test group, every send logged, unsubscribe + sender rules (CAN-SPAM) handled;
+   (c) only fixed-text, low-risk messages (e.g. reminders) may go automatically.
+   AI-written messages that go out with no person checking: not planned.
+7. **Other AI providers (ChatGPT, Grok, others): not planned inside Atlas.** Each new
+   provider is another company holding client data, another key, bill and privacy
+   review, for little gain. The exception already planned: AI Search Watch G2 checks
+   what ChatGPT / Gemini / AI Overviews *say about our clients* through DataForSEO
+   (read-only). Desktop or web "computer use" agents stay personal tools a person runs
+   (e.g. Claude Code, Claude in Chrome); they never get Atlas database keys.

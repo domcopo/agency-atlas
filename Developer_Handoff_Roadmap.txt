@@ -1,0 +1,363 @@
+# Developer handoff + roadmap (Agency Atlas and the YOCO Portal)
+
+Written 2026-12-03 for the owner and the first developer. Plain English on purpose.
+People are referred to by role only (owner, developer, manager…), never by name.
+
+**Read in this order:** this file → `CLAUDE.md` (the rules Claude Code follows) →
+`docs/TEAM_ACCESS.md` → `docs/REVIEW_2026-11.md` (what to trim) → the doc for whatever
+area you are changing (table in `CLAUDE.md`).
+
+---
+
+## 1. The big picture: two apps, on purpose
+
+| | **Agency Atlas** (this repo) | **YOCO Portal** |
+|---|---|---|
+| Who uses it | The agency team only (owner, managers, developers, sales, VAs) | The agency's **clients**, plus the team as admins |
+| What it is | The back office: clients, health, work orders, sales pipeline, audits, AI helpers | The client front door: sign-in, dashboard, marketplace, work orders, monthly reports |
+| Data | Every client, money (owner only), team workload, GoHighLevel copies | Each client sees **only their own company** |
+| Code | GitHub `domcopo/agency-atlas` (private) | GitHub `domcopo/yoco-portal` (private) |
+| Hosting | Vercel project `agency-atlas` (**Pro**) | Vercel project `yoco-portal` (**Hobby**, free) |
+| Database + sign-in | Supabase, the owner's Atlas project (**Pro**, daily backups) | Supabase project `yoco-portal` (**Free**, no backups yet) |
+| Sign-in style | Email + password + **required two-factor**; owner adds people by hand | Invite-only email link; admins give access |
+| Local address | http://127.0.0.1:3200 | http://127.0.0.1:3100 |
+| Status | Live for the team since early November | Early pilot build, not ready for paying clients |
+
+**Is two apps the right call? Yes. Keep them separate.** The reasons, in plain English:
+
+1. **Different people, different danger.** Atlas holds everything about every client.
+   The portal is open to the internet for many outside users. If the portal ever had a
+   bug or a stolen client password, the worst case should be "one client's portal page",
+   never "the whole agency's records". Separate databases make that true by design.
+2. **Simpler rules in each app.** Atlas has 5 staff roles. The portal has 2 (client,
+   admin). Mixing them in one database would make every privacy rule harder to get right.
+3. **They already share the same building blocks** (Next.js 16, Supabase, Vercel,
+   Claude Code with a `CLAUDE.md`), so one developer can work on both without learning
+   two stacks.
+
+What to change is not the split, it's the **setup around it** (section 4) and **how they
+talk to each other** (section 6).
+
+---
+
+## 2. Recap: what's already built
+
+### Agency Atlas (live)
+- **Foundation:** Supabase database with privacy rules on every table, two-factor for
+  everyone, 43 database updates (`0001`–`0043`; `0043` not yet confirmed run), about
+  1,200 database break-in checks and 640+ automated tests, hosted on Vercel Pro.
+- **Clients:** health scores, check-ins, client care journey (27 touches), VIP/backup,
+  owner-only money, Trash.
+- **Work:** work orders with steps, review before done, comments, Smart add (type, talk,
+  screenshot or PDF → AI drafts the work order, a person confirms).
+- **Sales:** GoHighLevel pipeline (read-only), pipeline board, Scout prospect finder,
+  leaderboard, follow-ups.
+- **Audits:** SEO audit builder, Google Ads audits, Run audit with DataForSEO + LeadSnap
+  heat maps, audit requests.
+- **Growth:** SEO Watcher (rankings), AI Search Watch preview.
+- **AI helpers:** daily briefing, BizToad assistant, client care drafts. All capped by a
+  monthly budget, names swapped for codes, no AI can send/change/delete anything.
+- **Kit:** role guides, personal goals, ideas inbox. **Billing** (owner only).
+
+### YOCO Portal (pilot build)
+- Invite-only sign-in, dashboard, marketplace (buys through GoHighLevel order forms),
+  work orders, report PDFs (private, 60-second links), admin area, 23 privacy checks.
+- Deployed at the `yoco-portal.vercel.app` address. Its own plan: `portal-app/docs/DEV-PLAN.md`
+  (≈85 hours to V1 in 4 stages) and `portal-app/docs/HANDOFF.md`.
+
+### What has been too hard / too slow for the owner alone
+- **Pace and sprawl.** Atlas grew 36+ database updates and 55 screens in about three
+  weeks. The November review recommends finishing and trimming before adding more.
+- **Parallel AI sessions in one folder.** Migration numbers got renumbered three times
+  and one session's build broke another's checks.
+- **No staging (test) copy of either database**, so every database change is tried on
+  live data or only on a throwaway local copy.
+- **No automatic checks on GitHub** and no "someone else reviews before it goes live" step.
+- **Infrastructure work** the owner can't judge: email sending for the portal, custom
+  domain, payments and webhooks, a real security review of the privacy rules.
+
+Those are exactly the things a developer should take over.
+
+---
+
+## 3. The non-negotiable rules (both apps)
+
+These come from `CLAUDE.md` and the portal's `DEV-PLAN.md`. They apply to people **and**
+to Claude Code.
+
+1. **GoHighLevel is read-only from Atlas, forever.** No write scopes, no write endpoints.
+2. **No secrets in code, chat, email, logs or Git.** Keys live in Vercel settings and in
+   your own `.env.local`. Nothing secret ever starts with `NEXT_PUBLIC_`.
+3. **No real client data on laptops or in staging.** Use sample data only
+   (`isSynthetic`, `@example.com`, "(sample)" names). Never download the live database.
+   Never write a real client or team member name into code, tests, docs or commits.
+4. **Every new table** gets privacy rules (RLS), the two-factor (`aal2`) rule in Atlas,
+   explicit grants, and new break-in tests. No exceptions.
+5. **Database changes** = a new numbered migration file. Never edit one that already ran.
+   Staging first, then the owner runs it on live (Atlas: SQL Editor; never `supabase db push`
+   against the live Atlas project).
+6. **Never weaken or delete a test to make it pass.** Fix the cause or ask.
+7. **AI produces suggestions only.** No AI gets tools that send, change or delete.
+8. **Branch → pull request → owner approves → merge.** Nobody pushes straight to `main`.
+9. **One migration number at a time.** Before claiming one (next free in Atlas: `0044`),
+   confirm it with the owner.
+
+---
+
+## 4. Accounts, names and who gets what
+
+### Accounts in use today
+
+| Service | Account / project | Used for | Plan / cost |
+|---|---|---|---|
+| GitHub | personal account `domcopo`: repos `agency-atlas`, `yoco-portal` (both private) | Code + history | Free |
+| Vercel | project `agency-atlas` on the owner's Pro team; project `yoco-portal` on Hobby | Hosting | Pro ~$20/mo; Hobby free (not allowed for business use) |
+| Supabase | Atlas project (Pro, daily backups); `yoco-portal` project (Free) | Database, sign-in, files | Pro $25/mo; Free |
+| Anthropic | owner's Console account, monthly spend limit | Atlas AI helpers | Capped (Atlas budget + Console limit) |
+| DataForSEO, LeadSnap | owner's accounts | Audits, heat maps | Prepaid / capped |
+| GoHighLevel | agency account; Atlas uses read-only tokens | CRM | Existing plan |
+
+### Recommended changes (in this order, none urgent before day 1)
+
+1. **Two-factor on every account above, for everyone.** Use an authenticator app or
+   passkey, and a password manager (1Password or Bitwarden) for the team.
+2. **Staging databases (free):** create a separate Supabase **organization** called
+   `YoMarketingCo Staging` with two projects, `atlas-staging` and `portal-staging`.
+   Developers are invited **only** to this organization. (In Supabase, an organization
+   member can see every project in it, so keeping live projects in a different
+   organization is what keeps developers away from real client data.)
+3. **Move `yoco-portal` into the Vercel Pro team** before any paying client uses it
+   (Hobby is for personal, non-commercial use). No extra seat cost for the owner.
+4. **GitHub organization (later, month 2):** create a free org, e.g. `yomarketingco`
+   (check the name is free), and transfer both repos. Access is then managed in one
+   place. Turning on **branch protection** for private repos needs a paid plan (GitHub
+   Team, about $4 per person per month; check current pricing). After a transfer,
+   reconnect each Vercel project to the moved repo. Do this on a quiet day.
+5. **Naming going forward:** `<app>-<environment>` everywhere, e.g. `atlas-prod`,
+   `atlas-staging`, `portal-prod`, `portal-staging`. Rename display names only; don't
+   change live project IDs.
+
+### Who gets what (least access first, more as trust is earned)
+
+| Service | Owner | Developer (start) | Developer (after ~1 month, owner's call) |
+|---|---|---|---|
+| GitHub `agency-atlas`, `yoco-portal` | Admin | **Collaborator with Write** (branches + pull requests) | Same; still no direct pushes to `main` |
+| Vercel | Owner of the Pro team | **No seat.** Works locally; owner checks preview links | Member seat (~$20/mo) only if needed |
+| Supabase live projects (Atlas, portal) | Owner | **No access** | Read-only or Developer role on `portal-prod` only, never Atlas live |
+| Supabase `YoMarketingCo Staging` org | Owner | **Developer** role | Same |
+| Atlas app itself | owner role | A normal **developer** login (sees only their own work) | Same |
+| Portal app itself | admin | Admin on **staging** only | Admin on live when V1 is near |
+| GoHighLevel | Agency admin | **None** for Atlas work | Limited user for portal checkout/SSO stage only |
+| Anthropic / DataForSEO / LeadSnap | Owner | **None.** Uses their own test key with a $5 limit, or the app's sample mode | Same |
+| `.env.local` values | Owner | Their own **staging** values only | Same |
+
+**Before day 1:** a short contractor agreement that says the agency owns the code and the
+accounts, plus a confidentiality (NDA) clause covering client data. Have a lawyer glance
+at it. The developer always uses **their own** logins, never a shared one.
+
+**When someone leaves (offboarding):** remove them from GitHub, Vercel, Supabase,
+GoHighLevel; delete their row in `team_members` (Atlas) and their portal admin access;
+rotate any key they could have seen. Write the date in this file.
+
+---
+
+## 5. Roles and security policies inside the apps
+
+### Atlas roles (enforced by the database, not by hidden buttons)
+
+| Role | Sees | Never sees |
+|---|---|---|
+| owner | Everything, including billing and money | — |
+| manager | All clients, health, work, pipeline | Billing, client amounts |
+| developer | Home, Work, Kit: **only their own** items and contact dates of their clients | Revenue, other people's work, Sales, Growth |
+| sales | Home, Sales, Kit: open leads (no phones/emails), own target | Client money, work orders |
+| va | Client care, Clients (never amounts), Kit; *asks* to pause/mark lost | Amounts, billing, sales |
+
+### Portal roles
+
+| Role | Sees |
+|---|---|
+| client | Only rows for their own company (`my_client_id()`) |
+| admin | All companies, through admin screens; the secret key is used only inside admin actions after `requireAdmin()` |
+
+### Security policies (both apps)
+
+- Two-factor: required in Atlas (`aal2` on every table); recommended for portal admins.
+- No public sign-ups. Only the owner (Atlas) or an admin (portal) adds people.
+- Passwords and invite links are given privately (in person, phone, password manager).
+- Cookies are httpOnly and secure; no offline caching of private data.
+- Logs never contain names, emails, phone numbers or message text.
+- Privacy tests run before every merge: Atlas `npm run test:rls`, portal `npm run test:rls`.
+- A leaked key: revoke and replace it **the same day**, tell the owner, write down what
+  happened. Client notification is the owner's and lawyer's decision.
+
+---
+
+## 6. How the two apps should talk (keep it one-way and narrow)
+
+**Never:** share one database, give the portal any Atlas key, or let a client's portal
+login reach Atlas.
+
+**Stage A (now → portal V1): no connection.** Staff update the portal by hand in its admin
+area (work order status, monthly report PDF). This is fine for 3–5 pilot clients.
+
+**Stage B (after portal V1 is live): Atlas pushes, the portal receives.**
+- Add a `portal_client_id` to Atlas clients, set by the owner by hand (no guessing by name).
+- Atlas sends a small, signed update to **one** portal address, e.g. "work order X for
+  portal client 123 is now *In progress*". Allowlisted fields only: client code, work order
+  title + status + dates, report month numbers. **Never** money, notes, staff names,
+  GoHighLevel data or AI text.
+- Why Atlas pushes instead of the portal pulling: the portal faces the public, so it is the
+  likelier one to be attacked. If it were, the attacker would hold a key that can only
+  *receive* updates, not one that can *read* Atlas.
+- The portal checks the signature, the time stamp, and the allowlist, then stores it.
+  Every update is logged in both apps.
+
+**Stage C (later): portal → Atlas.** For example, a client's new work order request shows
+up in Atlas. Atlas *fetches* new requests from the portal with a read-only key, and a
+person confirms each one before it becomes a real work order (same "a person taps
+Confirm" rule as Smart add).
+
+Each stage is its own approved phase with its own plan doc.
+
+---
+
+## 7. Short-term roadmap (first 4 weeks)
+
+### Week 0: owner gets the developer ready (about 2 hours of owner time)
+- [ ] Agreement signed (code + accounts belong to the agency, confidentiality).
+- [ ] Create `YoMarketingCo Staging` Supabase org + `atlas-staging` project (free).
+      The developer can set up the database inside it by running migrations `0001`–`0043`.
+- [ ] Invite the developer: GitHub collaborator (Write) on `agency-atlas` and `yoco-portal`;
+      Supabase **staging** org as Developer. Nothing else yet.
+- [ ] Give them a normal Atlas **developer** login (`docs/TEAM_ACCESS.md`), so they see the
+      app the way a developer on the team does.
+- [ ] Send them the repo links and this file. Keys never travel by chat or email.
+- [ ] Book a 1-hour kickoff call (screen-share Atlas; walk through sections 1, 3 and 8).
+
+### Week 1–2: starter task, "Team logins screen" (cap: 10 hours)
+
+**Why this task:** today, adding a person to Atlas means running SQL by hand in Supabase
+(`docs/TEAM_ACCESS.md`). That's slow, easy to get wrong, and only the owner can do it. It's
+also the perfect first task: small, touches the most important security boundary (who can
+get in), and forces the developer to learn the migration → privacy rules → tests → screen
+flow that every later task uses.
+
+**Scope (in order; stop at the cap and report):**
+1. *(~1 h, learning)* On **staging**, add a test developer login the manual way, following
+   `docs/TEAM_ACCESS.md`. Note anything confusing in the doc.
+2. *(~2 h)* **Team page, view only, owner only** (e.g. Kit → Team or Account → Team):
+   each login's display name, role, linked team-list person, and whether two-factor is set
+   up. No emails shown on screen.
+3. *(~4 h)* **Pre-approved logins:** the owner enters an email + role + team-list person in
+   Atlas. When the owner then creates (or invites) that user in Supabase, the database links
+   them automatically, so the SQL step disappears. New table (migration `0044`, confirm the
+   number first) with RLS, the `aal2` rule, owner-only access, and break-in tests.
+4. *(~2 h)* **Change role / remove access, owner only.** Guard rails: the owner can't demote
+   or remove themselves; nobody can create a second owner from the screen; every change is
+   written to the activity history. Break-in tests prove a manager, developer, sales or VA
+   login can't do any of it.
+5. *(~1 h)* Update `docs/TEAM_ACCESS.md` and `CLAUDE.md`; `npm run check` and
+   `npm run test:rls` pass; open a pull request.
+
+**Deliberately NOT in scope:** creating the Supabase user from inside Atlas. That needs the
+Supabase **secret (admin) key** on the server, and Atlas's rule is "no admin key anywhere".
+Changing that rule is a separate decision for the owner (the portal does use one, in one
+guarded place). Re-evaluate after this task.
+
+**Done means:** the owner adds a test person on staging without touching SQL (except
+creating the user in Supabase), changes their role, removes them, and a test login of every
+other role is refused by the database. All checks pass. The owner reviewed the pull request.
+
+### Week 2–3: "finish and trim" in Atlas (cap: ~15 hours)
+From `docs/REVIEW_2026-11.md`, items the owner approves:
+- Pick the AI model per job (#4), one way to fill an audit (#5), hide empty Growth shells (#6).
+- GitHub Actions: run lint, typecheck, tests and build on every pull request (free for
+  private repos within the monthly minutes; check current limits).
+- A written **security review** of Atlas's privacy rules by the developer: what they
+  checked, what they'd change. (A second pair of eyes is the point.)
+
+### Week 3–4: switch the main track to the portal
+- Portal `DEV-PLAN.md` **Stage 1 (Safe foundation, ~20 h)**: staging project, security
+  review of the portal's rules and admin actions, custom domain, email sender, error alerts.
+- Atlas moves to **maintenance** (~20% of developer time: fixes, small approved items).
+
+---
+
+## 8. Owner's study plan (alongside week 1–2)
+
+Goal: understand how a request travels through Atlas, then make two small safe edits.
+Ask Claude Code to explain any file in plain English while you read it.
+
+| # | Read | What to notice |
+|---|---|---|
+| 1 | `CLAUDE.md` | The rules every change must follow |
+| 2 | `src/lib/roles.ts` | How a role decides which tabs a person sees (the screen side) |
+| 3 | `src/proxy.ts` | Every page visit: signed in? two-factor done? If not, sent away |
+| 4 | `supabase/migrations/0001_agency_atlas.sql` (top half) | `team_members` and the first privacy rules: the **real** lock |
+| 5 | `supabase/migrations/0007_team_logins_and_developer_view.sql` | How developers are limited to their own work |
+| 6 | `tests/guardrails.test.ts` (skim) | Tests that fail if someone breaks a security rule |
+| 7 | `src/app/actions.ts`, search `createWorkOrder` | One complete "button press → validated → saved" path |
+
+**Two safe practice edits** (on a branch, with a pull request, so the developer reviews you):
+1. **Words only:** change a sentence in a role guide's starter text in
+   `src/lib/role-guides.ts`. Run `npm test`. See it in the app at http://127.0.0.1:3200.
+2. **One number:** change a weight in a `*_RULES` or `*_POINTS` constant (e.g. health
+   points in `src/lib/ops.ts`). Run `npm test` and read which tests change and why.
+   Then decide whether to keep it or undo it.
+
+---
+
+## 9. Long-term roadmap (3–6 months)
+
+| When | Track | What | Rough hours |
+|---|---|---|---|
+| Month 1 | Atlas | Starter task, trim, CI, security review (section 7) | 25–35 h |
+| Month 1–2 | Portal | V1 Stage 1–2: safe foundation, first client experience, first-client test script | ~40 h |
+| Month 2 | Accounts | GitHub org + branch protection; portal to Vercel Pro + Supabase Pro (backups) **before** paying clients | 2–3 h |
+| Month 2–3 | Portal | V1 Stage 3–4: automate busywork, hardening, restore drill; **pilot with 3–5 friendly clients** | ~45 h |
+| Month 3 | Both | Bridge Stage B: Atlas → portal work order status + report numbers (section 6) | 15–25 h |
+| Month 3–4 | Atlas | Decide from 2–4 weeks of usage numbers: developer helper on BizToad, AI Search Watch G2, client GoHighLevel sub-accounts (one at a time) | per approved plan |
+| Month 4+ | Portal | Post-V1 features only when clients ask (AI Studio, live SEO, wallet…), each as an admin-only preview first | 20–30 h each |
+| Month 4+ | Both | Bridge Stage C (portal → Atlas requests, a person confirms) | 15–20 h |
+| Ongoing | Both | Monthly: dependency audit, cost check, access review (who still needs what); quarterly: backup restore drill | 2–3 h/month |
+
+**Rule for every phase (from `CLAUDE.md`):** before it starts, the developer writes scope,
+files, risks, how to test, and what "done" means; the owner approves; each stage has an
+hour cap, and going more than 20% over means stop and check in.
+
+## 10. Monthly costs to expect
+
+| Item | Today | After portal goes live |
+|---|---|---|
+| Atlas (Vercel Pro + Supabase Pro + capped AI/DataForSEO) | ~$55–80 | same |
+| Portal (Vercel Pro team seat already paid; Supabase Pro) | $0 | +$25 |
+| Staging databases (Supabase free) | $0 | $0 |
+| GitHub Team (optional, for branch protection) | $0 | ~$4 per person |
+| Extra Vercel seat for the developer (optional) | $0 | ~$20 |
+| Portal email sender + error alerts (free tiers to start) | $0 | $0–20 |
+
+Check each provider's current price page before buying. Developer hours are the big cost:
+get the hourly rate and a cap agreed per stage.
+
+## 11. How we work day to day
+
+- One branch per task, named for it (`team-logins`, `portal-stage-1`…). Small pull requests.
+- Before every pull request: `npm run check` and `npm run test:rls` (both apps), `npm audit`.
+- The owner merges to `main`; Vercel publishes about a minute later; **Instant Rollback**
+  in Vercel undoes a bad release.
+- At most **two** building sessions (people or Claude Code) at once per repo, each in its
+  own branch/worktree, merged the same day.
+- A short written update at the halfway point and the end of every stage.
+- Keep `CLAUDE.md` and this file current when anything about the setup changes.
+
+---
+
+## 12. Parked ideas (2026-12-05, not approved)
+
+The owner has ideas queued for later: a results ledger with niche patterns and case
+studies, data-based "memory" (no AI-written memory), per-bot instructions, a Bots hub
+(read-only first), longer-running bots in waves, and sending (on hold; drafts stay the
+default). Full list and the safety rules for each: the "Parked ideas" section at the
+end of `docs/ROADMAP.md`. **Do not start any of them without a plan doc and the
+owner's OK.** They do not change the first-month plan in section 7.
