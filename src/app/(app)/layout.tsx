@@ -1,5 +1,6 @@
 // Frame for every screen except sign-in. In database mode, only people listed in
-// team_members get past this point; everyone else is sent to sign in.
+// team_members get past this point; everyone else goes to /no-access (outside this
+// frame; sending them to /login looped, because /login sends signed-in people Home).
 
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
@@ -23,7 +24,7 @@ export const maxDuration = 180;
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const member = usesDatabase() ? await getMember() : null;
-  if (usesDatabase() && !member) redirect("/login?not-on-team=1");
+  if (usesDatabase() && !member) redirect("/no-access");
   // A developer, or the owner/a manager previewing one: the developer screens and tabs.
   const viewer = await getDeveloperViewer();
   const developer = Boolean(viewer);

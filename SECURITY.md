@@ -43,6 +43,34 @@ This document describes the controls that exist today and the ones still planned
 | 6 | AI with no tools; tenant-filtered minimal inputs; structured cited output; output encoding; prompt-injection test set; human sign-off |
 | 7 | Independent security review where appropriate; incident runbook; restore drill |
 
+## The one Supabase admin-key exception (Team page, 0044)
+
+Approved by the owner on 2026-12-07 (`docs/TEAM_ACCESS.md`, `docs/TEAM_INVITES_PLAN.md`).
+
+- **What:** `SUPABASE_SECRET_KEY`, a Supabase secret key. It **bypasses every database rule**,
+  so a leak would expose all data. Treat it like the database password.
+- **Where:** only `src/lib/supabase/admin.ts` reads it. That file is imported only by
+  `src/app/actions.ts`. The key lives only in Vercel (marked Sensitive): never in `.env.example`,
+  chat, logs or Git, never `NEXT_PUBLIC_`. `src/lib/supabase/server.ts` still refuses secret keys.
+- **Why:** Supabase can only send an invite email (`inviteUserByEmail`) and block a removed
+  person's sign-in (`updateUserById` with a ban) with the admin key. Those are the only two admin
+  calls, pinned by `tests/guardrails.test.ts` ("team page (0044)").
+- **How it's limited:** every use comes after the owner's own database step, run as the owner,
+  which the database checks (owner + two-factor): the `team_invites` insert (or reading the invite
+  back, for a resend) before an email, and the `team_members` delete before a sign-in block. So
+  the key only ever emails addresses the owner approved, and only blocks people the owner removed.
+  Logs carry error codes only (no emails, ids or keys).
+- **Database side (0044):** invites are owner + two-factor only and can never give the `owner` role;
+  role changes and removals are owner-only, never on your own row or an owner row; a guard trigger
+  checks every role/team-list change whichever update rule allowed it; history is written by the
+  database. Break-in tests: `supabase/tests/10_rls_break_in.sql`, section 7ck.
+- **If it leaks:** Supabase → Project Settings → API Keys → revoke that secret key, make a new one,
+  update Vercel, then follow "If a secret leaks" below.
+
+Invite links work like a key until used or expired (Supabase's setting, 24 hours by default):
+whoever opens the email can choose the password and set up two-factor. Ask people to sign in soon
+after the invite, and check **Two-factor** and **Last sign-in** on the Team page.
+
 ## Known limitations
 
 - **CSP allows `'unsafe-inline'` scripts.** Next.js needs this without per-request nonces. Planned fix: nonce-based CSP in Phase 2.

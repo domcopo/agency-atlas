@@ -3620,3 +3620,76 @@ export const getPipeline = cache(async (): Promise<PipelineData> => {
     counties: [...new Set(cards.map((c) => c.county).filter((c): c is string => Boolean(c)))].sort(),
   };
 });
+
+// ---------------------------------------------------------------------------
+// Team page (0044, owner only): invites, the team list with two-factor status, and the
+// team-list people not yet linked to a login. Before 0044 runs: status "needs_0044".
+// ---------------------------------------------------------------------------
+
+export interface TeamInviteRow {
+  email: string;
+  name: string;
+  role: MemberRole;
+  sentAt: string;
+  /** When the invite was LINKED to a login (Supabase creates the login when the email is sent). */
+  usedAt: string | null;
+}
+
+export interface TeamMemberRow {
+  userId: string;
+  name: string;
+  role: MemberRole;
+  staffId: string | null;
+  staffName: string | null;
+  twoFactorOn: boolean;
+  lastSignInAt: string | null;
+}
+
+export interface TeamSetup {
+  status: "ready" | "needs_0044" | "error";
+  me: string;
+  invites: TeamInviteRow[];
+  members: TeamMemberRow[];
+  /** Team-list people not linked to any login: the ones a new invite or a role change can use. */
+  freeStaff: { id: string; name: string; job: string }[];
+}
+
+export const getTeamSetup = cache(async (): Promise<TeamSetup | null> => {
+  if (!usesDatabase()) return null;
+  const me = await getMember();
+  if (!me || me.role !== "owner") return null;
+  const db = await createDatabaseClient();
+  const empty: TeamSetup = { status: "ready", me: me.userId, invites: [], members: [], freeStaff: [] };
+  const [inv, team, staff] = await Promise.all([
+    db.from("team_invites").select("email, display_name, role, created_at, used_at").order("created_at", { ascending: false }).limit(200),
+    db.from("team_overview").select("user_id, display_name, role, staff_id, staff_name, two_factor_on, last_sign_in_at").order("display_name").limit(200),
+    db.from("staff").select("id, name, role").order("name").limit(500),
+  ]);
+  const missing = (code?: string) => code === "42P01" || code === "PGRST205";
+  if (missing(inv.error?.code) || missing(team.error?.code)) return { ...empty, status: "needs_0044" };
+  if (inv.error || team.error || staff.error) return { ...empty, status: "error" };
+
+  const invites: TeamInviteRow[] = (inv.data ?? []).flatMap((r) => {
+    const role = asMemberRole(r.role);
+    return role ? [{ email: String(r.email), name: String(r.display_name), role, sentAt: String(r.created_at), usedAt: typeof r.used_at === "string" ? r.used_at : null }] : [];
+  });
+  const members: TeamMemberRow[] = (team.data ?? []).flatMap((r) => {
+    const role = asMemberRole(r.role);
+    return role
+      ? [{
+          userId: String(r.user_id),
+          name: String(r.display_name),
+          role,
+          staffId: typeof r.staff_id === "string" ? r.staff_id : null,
+          staffName: typeof r.staff_name === "string" ? r.staff_name : null,
+          twoFactorOn: r.two_factor_on === true,
+          lastSignInAt: typeof r.last_sign_in_at === "string" ? r.last_sign_in_at : null,
+        }]
+      : [];
+  });
+  const linked = new Set(members.map((m) => m.staffId).filter(Boolean));
+  const freeStaff = (staff.data ?? [])
+    .filter((s) => !linked.has(String(s.id)))
+    .map((s) => ({ id: String(s.id), name: String(s.name), job: String(s.role) }));
+  return { status: "ready", me: me.userId, invites, members, freeStaff };
+});

@@ -44,10 +44,13 @@ export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const onLogin = path === "/login";
   const onTwoFactor = path === "/mfa";
+  // Team invites (0044): the email link, then "choose your password", then two-factor.
+  const onInviteLink = path === "/auth/confirm";
+  const onWelcome = path === "/welcome";
 
-  if (!signedIn) return onLogin ? response : redirectTo("/login", request, response);
-  if (!twoFactorDone) return onTwoFactor ? response : redirectTo("/mfa", request, response);
-  if (onLogin || onTwoFactor) return redirectTo("/", request, response);
+  if (!signedIn) return onLogin || onInviteLink ? response : redirectTo("/login", request, response);
+  if (!twoFactorDone) return onTwoFactor || onWelcome || onInviteLink ? response : redirectTo("/mfa", request, response);
+  if (onLogin || onTwoFactor || onWelcome || onInviteLink) return redirectTo("/", request, response);
   // Preview as developer: only the developer's screens open; everything else goes to Home.
   // This only ever narrows what's shown (pages and the database still check everything).
   if (request.cookies.has(PREVIEW_COOKIE) && !previewAllows(path)) return redirectTo("/", request, response);

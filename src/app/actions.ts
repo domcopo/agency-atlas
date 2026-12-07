@@ -111,7 +111,10 @@ import { applyWords, AUDIT_WORDS_SCHEMA, AUDIT_WORDS_TASK, wordsInput } from "@/
 import { nyDate } from "@/lib/audit/spend";
 import { PROJECT_PROMPT_MAX } from "@/lib/audit/project-prompt";
 import { buildProjectBrief, isResultUrl, MOVE_TO, nextBusinessDay, REQUEST_LIMITS, requestMoves, type RequestMove } from "@/lib/audit/request";
-import { COOKIE_OPTIONS, createDatabaseClient, getCurrentMember, isDatabaseConfigured } from "@/lib/supabase/server";
+import { COOKIE_OPTIONS, createDatabaseClient, getCurrentMember, getTwoFactorState, isDatabaseConfigured } from "@/lib/supabase/server";
+import { blockSignIn, sendTeamInvite } from "@/lib/supabase/admin";
+import { asInviteRole, asStaffJob, cleanEmail, cleanName, needsStaff, passwordProblem, ROLE_LABELS, TEAM_RULES } from "@/lib/team";
+import { WELCOME_COOKIE } from "@/lib/welcome";
 import { readAllRows } from "@/lib/paging";
 
 const SERVICES = ["SEO", "Ads", "Website"] as const;
@@ -245,6 +248,179 @@ export async function changePassword(_prev: { error?: string; ok?: boolean } | u
     return { error: "Couldn't change the password. Try again." };
   }
   return { ok: true };
+}
+
+/**
+ * First sign-in from a team invite (0044): choose a password. Only with the welcome cookie
+ * that /auth/confirm sets after checking the invite link, and only before two-factor is set
+ * up (afterwards, passwords change under Account, with two-factor). Never logged.
+ */
+export async function setFirstPassword(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
+  await notWhilePreviewing();
+  if (!isDatabaseConfigured()) return { error: "The database isn't connected yet." };
+  const problem = passwordProblem(form.get("password"), form.get("confirm"));
+  if (problem) return { error: problem };
+  const jar = await cookies();
+  if (!jar.has(WELCOME_COOKIE)) return { error: "This step has timed out. Ask the owner for a new invite link." };
+  const db = await createDatabaseClient();
+  const { data: claims } = await db.auth.getClaims();
+  if (!claims?.claims?.sub) return { error: "This step has timed out. Ask the owner for a new invite link." };
+  if ((await getTwoFactorState()) === "enabled") return { error: "Two-factor is already set up. Change your password under Account instead." };
+  const { error } = await db.auth.updateUser({ password: String(form.get("password")) });
+  if (error) {
+    console.warn(`First password refused: ${error.code ?? error.status}`);
+    if (error.code === "weak_password") return { error: "That password is too easy to guess. Try a longer one." };
+    if (error.code === "reauthentication_needed") return { error: "For safety, ask the owner for a new invite link." };
+    return { error: "Couldn't save the password. Try again." };
+  }
+  jar.delete(WELCOME_COOKIE);
+  redirect("/mfa");
+}
+
+// ---------------------------------------------------------------------------
+// Team page (0044, owner only): invite, change role, remove. Each one does its database
+// step AS THE OWNER first, so the database's rules (owner + two-factor, never your own
+// row, never an owner row, never 'owner') decide. Only then is the admin key used
+// (src/lib/supabase/admin.ts), and only for an email or login the database just approved.
+// Never logs emails, names or ids.
+// ---------------------------------------------------------------------------
+
+export type TeamFormState = { error?: string; ok?: string } | undefined;
+
+const NEEDS_0044 = "This needs database update 0044 first (supabase/migrations/0044_team_invites.sql).";
+
+/** Owner: add a team member. Saves the invite (the database checks owner + two-factor), then emails it. */
+export async function inviteTeamMember(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can add team members." };
+  const email = cleanEmail(form.get("email"));
+  if (!email) return { error: "Type a valid email address." };
+  const name = cleanName(form.get("name"), TEAM_RULES.nameMax);
+  if (!name) return { error: "Type a display name (1 to 60 characters)." };
+  const role = asInviteRole(form.get("role"));
+  if (!role) return { error: "Pick a role: manager, developer, sales or VA." };
+  const pick = text(form, "staff", 40);
+  if (pick && pick !== "new" && !isUuid(pick)) return { error: "Pick a team-list person from the list." };
+  if (!pick && needsStaff(role)) return { error: "Developers and managers need a team-list person. Pick one, or choose New person…" };
+
+  const db = await createDatabaseClient();
+  // Before 0044 there's nothing to save into (and no new team-list person is created).
+  const ready = await db.from("team_invites").select("email").limit(1);
+  if (ready.error) return { error: MISSING_TABLE.has(ready.error.code ?? "") ? NEEDS_0044 : "Couldn't reach the database. Try again." };
+
+  let staffId: string | null = pick && pick !== "new" ? pick : null;
+  if (pick === "new") {
+    const staffName = cleanName(form.get("staffName"), TEAM_RULES.staffNameMax);
+    const job = asStaffJob(form.get("staffJob"));
+    if (!staffName || !job) return { error: "For a new team-list person, type their name (up to 40 characters) and pick a job." };
+    const added = await db.from("staff").insert({ name: staffName, role: job }).select("id").single();
+    if (added.error || !added.data) {
+      if (added.error?.code === "23505") return { error: "Someone on the team list already has that name. Pick them from the list instead." };
+      return { error: "Couldn't add the team-list person. Try again." };
+    }
+    staffId = added.data.id as string;
+  }
+
+  let note = "";
+  const saved = await db.from("team_invites").insert({ email, display_name: name, role, staff_id: staffId });
+  if (saved.error) {
+    const code = saved.error.code ?? "";
+    if (MISSING_TABLE.has(code)) return { error: NEEDS_0044 };
+    if (code === "42501") return { error: "The database refused: only the owner, signed in with two-factor, can add people." };
+    if (code === "23514") return { error: "The database refused the email, name or role. Check them and try again." };
+    if (code === "23503") return { error: "That team-list person wasn't found. Reload the page and pick again." };
+    if (code !== "23505") return { error: "Couldn't save the invite. Try again." };
+    // Already invited: send it again. Reading it back as the owner is the database's proof
+    // (owner + two-factor) before the admin key emails anyone.
+    const again = await db.from("team_invites").select("email").eq("email", email).maybeSingle();
+    if (again.error || !again.data) return { error: "Couldn't find the earlier invite. Try again." };
+    note = " (They were already invited; the earlier name and role are kept. Change the role in the list below.)";
+  }
+
+  const sent = await sendTeamInvite(email);
+  revalidatePath("/account/team");
+  if (sent === "not_set_up") return { error: "Invite saved, but sending emails isn't set up yet on the host (docs/TEAM_ACCESS.md, one-time setup). Try again once it is." };
+  if (sent === "failed") return { error: "Invite saved, but the email couldn't be sent. Try again in a few minutes." };
+
+  // Never claim "linked" without checking: which login did the invite link to, and is it on the team?
+  const inv = await db.from("team_invites").select("used_by").eq("email", email).maybeSingle();
+  const usedBy = typeof inv.data?.used_by === "string" ? inv.data.used_by : null;
+  const member = usedBy ? await db.from("team_members").select("user_id").eq("user_id", usedBy).maybeSingle() : null;
+  const onTeam = Boolean(member?.data);
+
+  if (sent === "already_has_login") {
+    if (!onTeam) return { error: "They already have a login, but it couldn't be linked to the team (for example, that team-list person is already linked to another login). Nothing else changed." };
+    const unblocked = await blockSignIn(usedBy as string, false); // harmless if they weren't blocked
+    if (unblocked !== "done") return { error: "They're on the team, but their sign-in couldn't be unblocked. Try again in a minute." };
+    return { ok: `They're on the team. They sign in with their existing password.${note}` };
+  }
+  if (!onTeam) return { error: "Invite email sent, but their login couldn't be linked to the team (for example, that team-list person is already linked to another login). They'll see \"not on the team list\" until that's fixed." };
+  return { ok: `Invite sent. They'll get an email to choose a password, then set up two-factor.${note}` };
+}
+
+/** Owner: change another (non-owner) person's role, and their team-list person when needed. No admin key. */
+export async function changeTeamRole(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can change roles." };
+  const userId = text(form, "userId", 40);
+  if (!isUuid(userId)) return { error: "Pick a person from the list." };
+  if (userId === me.userId) return { error: "You can't change your own role." };
+  const role = asInviteRole(form.get("role"));
+  if (!role) return { error: "Pick a role: manager, developer, sales or VA." };
+  const pick = text(form, "staff", 40);
+  if (pick && !isUuid(pick)) return { error: "Pick a team-list person from the list." };
+
+  const db = await createDatabaseClient();
+  const current = await db.from("team_members").select("display_name, role, staff_id").eq("user_id", userId).maybeSingle();
+  if (current.error || !current.data) return { error: "That person isn't on the team any more. Reload the page." };
+  if (current.data.role === "owner") return { error: "An owner's role can't be changed here." };
+  const staffId = pick || (typeof current.data.staff_id === "string" ? current.data.staff_id : "");
+  if (needsStaff(role) && !staffId) return { error: "Developers and managers need a team-list person. Pick one first." };
+
+  const patch: { role: string; staff_id?: string } = { role };
+  if (pick) patch.staff_id = pick;
+  const { data, error } = await db.from("team_members").update(patch).eq("user_id", userId).select("user_id");
+  if (error) {
+    if (error.code === "42501") return { error: "The database refused the change. If update 0044 hasn't run yet, run it first." };
+    if (error.code === "23505") return { error: "That team-list person is already linked to another login." };
+    return { error: "Couldn't change the role. Try again." };
+  }
+  if (!data?.length) return { error: "The database refused the change (owners and your own row can't be changed)." };
+  revalidatePath("/account/team");
+  return { ok: `${current.data.display_name as string} is now ${ROLE_LABELS[role]}. It applies on their next page load.` };
+}
+
+/** Owner: remove another (non-owner) person. Deletes their team row first; only then blocks their sign-in. */
+export async function removeTeamMember(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can remove people." };
+  const userId = text(form, "userId", 40);
+  if (!isUuid(userId)) return { error: "Pick a person from the list." };
+  if (userId === me.userId) return { error: "You can't remove yourself." };
+
+  const db = await createDatabaseClient();
+  const current = await db.from("team_members").select("display_name, role").eq("user_id", userId).maybeSingle();
+  if (current.error || !current.data) return { error: "That person isn't on the team any more. Reload the page." };
+  if (current.data.role === "owner") return { error: "An owner can't be removed here." };
+  const name = current.data.display_name as string;
+
+  const { data, error } = await db.from("team_members").delete().eq("user_id", userId).select("user_id");
+  if (error) {
+    if (error.code === "23503") return { error: `${name} still has Scout prospects assigned. Release or reassign them first, then remove ${name}.` };
+    if (error.code === "42501") return { error: "The database refused. If update 0044 hasn't run yet, run it first." };
+    return { error: "Couldn't remove them. Try again." };
+  }
+  if (!data?.length) return { error: "The database refused (owners and your own row can't be removed). If update 0044 hasn't run yet, run it first." };
+  revalidatePath("/account/team");
+
+  const blocked = await blockSignIn(userId, true);
+  if (blocked !== "done") {
+    return { error: `Removed ${name}: they can't see any data now. But blocking their sign-in didn't work${blocked === "not_set_up" ? " (the secret key isn't set up on the host yet)" : ""}, so they can still sign in and will see "not on the team list". You can block them in Supabase → Authentication → Users.` };
+  }
+  return { ok: `Removed ${name}. They lost access immediately and can't sign in.` };
 }
 
 // ---------------------------------------------------------------------------
