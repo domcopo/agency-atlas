@@ -1,7 +1,7 @@
-// Team page rules (0044). All fictional values.
+// Team page rules (0044 + 0045). All fictional values.
 
 import { describe, expect, it } from "vitest";
-import { asInviteRole, asStaffJob, canManageMember, cleanEmail, cleanName, needsStaff, passwordProblem, TEAM_RULES } from "@/lib/team";
+import { asInviteRole, asStaffJob, canManageMember, cleanEmail, cleanName, inviteSendProblem, needsStaff, passwordProblem, pickWorkProfile, sameName, TEAM_RULES } from "@/lib/team";
 
 describe("team page rules (0044)", () => {
   it("never accepts the owner role, or anything unknown", () => {
@@ -51,5 +51,48 @@ describe("team page rules (0044)", () => {
     expect(canManageMember({ userId: "me", role: "sales" }, "me")).toBe(false);
     expect(canManageMember({ userId: "other", role: "owner" }, "me")).toBe(false);
     expect(canManageMember({ userId: "other", role: "va" }, "me")).toBe(true);
+  });
+});
+
+describe("work profile rule (0045)", () => {
+  const staff = [
+    { id: "s1", name: "Dev Sample (fictional)", linkedTo: null },
+    { id: "s2", name: "Taken Sample (fictional)", linkedTo: "user-b" },
+  ];
+
+  it("sales and VAs get no work profile", () => {
+    expect(pickWorkProfile("sales", "Dev Sample (fictional)", staff)).toEqual({ kind: "none" });
+    expect(pickWorkProfile("va", "Anyone", staff)).toEqual({ kind: "none" });
+  });
+
+  it("uses an unlinked work profile with the same name, ignoring case and extra spaces", () => {
+    expect(sameName("  dev   SAMPLE (fictional) ", "Dev Sample (fictional)")).toBe(true);
+    expect(sameName("Dev Sample", "Dev Sampler")).toBe(false);
+    expect(pickWorkProfile("developer", "dev  sample (FICTIONAL)", staff)).toEqual({ kind: "use", staffId: "s1" });
+    expect(pickWorkProfile("manager", "Dev Sample (fictional)", staff)).toEqual({ kind: "use", staffId: "s1" });
+  });
+
+  it("asks when the matching work profile belongs to someone else, unless it is the same person", () => {
+    expect(pickWorkProfile("developer", "Taken Sample (fictional)", staff).kind).toBe("ask");
+    expect(pickWorkProfile("developer", "Taken Sample (fictional)", staff, "user-b")).toEqual({ kind: "use", staffId: "s2" });
+  });
+
+  it("creates one with the display name when nothing matches (developer → SEO developer, manager → client manager)", () => {
+    expect(pickWorkProfile("developer", "  New   Person (fictional) ", staff)).toEqual({ kind: "create", name: "New Person (fictional)", job: "seo_developer" });
+    expect(pickWorkProfile("manager", "New Person (fictional)", staff)).toEqual({ kind: "create", name: "New Person (fictional)", job: "client_manager" });
+  });
+
+  it("asks when the display name is too long for a work profile", () => {
+    const long = "x".repeat(TEAM_RULES.staffNameMax + 1);
+    expect(pickWorkProfile("developer", long, staff).kind).toBe("ask");
+    expect(pickWorkProfile("developer", "x".repeat(TEAM_RULES.staffNameMax), staff).kind).toBe("create");
+  });
+});
+
+describe("invite email problems in plain English (0045)", () => {
+  it("explains Supabase's email limit and the built-in sender's team-only rule", () => {
+    expect(inviteSendProblem("rate_limited")).toBe("Supabase's email limit was reached. Try again in an hour, or set up SMTP.");
+    expect(inviteSendProblem("not_authorized")).toBe("Supabase's built-in email only reaches your Supabase team. Set up SMTP to invite others.");
+    expect(inviteSendProblem("failed")).toMatch(/couldn't be sent/);
   });
 });

@@ -16,7 +16,8 @@ alter default privileges in schema public grant all on functions to anon, authen
 
 create schema auth;
 grant usage on schema auth to anon, authenticated;
-create table auth.users (id uuid primary key, email text, last_sign_in_at timestamptz);
+-- email_confirmed_at: set when the person opens their invite link (0045 links the team on it).
+create table auth.users (id uuid primary key, email text, last_sign_in_at timestamptz, email_confirmed_at timestamptz);
 
 -- Two-factor factors (0044's team_overview reads which logins have a verified one).
 create table auth.mfa_factors (

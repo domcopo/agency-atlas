@@ -1,11 +1,12 @@
 "use client";
 
-// Team page (0044, owner only): invite a person, change someone's role, remove someone.
-// These are just the buttons: every action re-checks the owner on the server, and the
-// database's rules decide (owner + two-factor, never your own row or an owner row).
+// Team page (0044 + 0045, owner only): invite a person, send an invite again or cancel it,
+// change someone's role, remove someone. These are just the buttons: every action re-checks
+// the owner on the server, and the database's rules decide (owner + two-factor, never your
+// own row or an owner row).
 
 import { useActionState, useState } from "react";
-import { changeTeamRole, inviteTeamMember, removeTeamMember } from "@/app/actions";
+import { cancelTeamInvite, changeTeamRole, inviteTeamMember, removeTeamMember } from "@/app/actions";
 import { INVITE_ROLES, JOB_LABELS, needsStaff, ROLE_LABELS, STAFF_JOBS, TEAM_RULES, type InviteRole } from "@/lib/team";
 
 const field = "mt-1 min-h-11 w-full rounded-xl border border-line bg-white/5 px-3 text-sm text-ink";
@@ -21,22 +22,56 @@ function Result({ state }: { state: { error?: string; ok?: string } | undefined 
   return null;
 }
 
-/** Team-list person picker: required for developers and managers, optional otherwise. */
-function StaffPicker({ role, staff, value, onChange, allowNew, current }: { role: string; staff: Staff[]; value: string; onChange: (v: string) => void; allowNew: boolean; current?: Staff | null }) {
-  const required = needsStaff(role);
+/**
+ * Work profile for developers and managers (sales and VAs have none, so this isn't shown).
+ * Default: automatic (an unlinked work profile with the same name as their display name,
+ * or a new one). Advanced: pick a different one, or a new one with its own name and job.
+ */
+function WorkProfile({ staff, value, onChange, current }: { staff: Staff[]; value: string; onChange: (v: string) => void; current?: Staff | null }) {
   return (
-    <label className="block text-xs text-muted">
-      Team-list person {required ? "(required for developers and managers)" : "(optional)"}
-      <select name="staff" value={value} onChange={(e) => onChange(e.target.value)} required={required && !current} className={field}>
-        <option value="">{current ? `Keep: ${current.name}` : required ? "Pick one…" : "None"}</option>
-        {staff.map((s) => (
-          <option key={s.id} value={s.id}>
-            {s.name} ({jobLabel(s.job)})
-          </option>
-        ))}
-        {allowNew && <option value="new">New person…</option>}
-      </select>
-    </label>
+    <div className="rounded-2xl border border-line p-3">
+      <p className="text-xs text-muted">
+        Work profile: {current ? <span className="font-semibold text-ink">{current.name}</span> : "automatic"}
+      </p>
+      <p className="mt-0.5 text-[11px] text-faint">
+        {current
+          ? "Their work orders and My Work follow this profile."
+          : "Atlas links the work profile with the same name as their display name, or creates one. Developers see only their own work through it."}
+      </p>
+      <details className="mt-2" open={value !== ""}>
+        <summary className="cursor-pointer text-xs font-semibold text-muted">Advanced: link to a different work profile</summary>
+        <label className="mt-2 block text-xs text-muted">
+          Work profile
+          <select name="staff" value={value} onChange={(e) => onChange(e.target.value)} className={field}>
+            <option value="">{current ? `Keep: ${current.name}` : "Automatic"}</option>
+            {staff.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({jobLabel(s.job)})
+              </option>
+            ))}
+            <option value="new">New work profile…</option>
+          </select>
+        </label>
+        {value === "new" && (
+          <div className="mt-2 space-y-2.5">
+            <label className="block text-xs text-muted">
+              Name on the work profile
+              <input name="staffName" required maxLength={TEAM_RULES.staffNameMax} className={field} />
+            </label>
+            <label className="block text-xs text-muted">
+              Job
+              <select name="staffJob" defaultValue="seo_developer" className={field}>
+                {STAFF_JOBS.map((j) => (
+                  <option key={j} value={j}>
+                    {JOB_LABELS[j]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+      </details>
+    </div>
   );
 }
 
@@ -57,7 +92,7 @@ export function TeamInviteForm({ freeStaff }: { freeStaff: Staff[] }) {
       </label>
       <label className="block text-xs text-muted">
         Role
-        <select name="role" value={role} onChange={(e) => setRole(e.target.value as InviteRole)} className={field}>
+        <select name="role" value={role} onChange={(e) => { setRole(e.target.value as InviteRole); setStaff(""); }} className={field}>
           {INVITE_ROLES.map((r) => (
             <option key={r} value={r}>
               {ROLE_LABELS[r]}
@@ -65,46 +100,69 @@ export function TeamInviteForm({ freeStaff }: { freeStaff: Staff[] }) {
           ))}
         </select>
       </label>
-      <StaffPicker role={role} staff={freeStaff} value={staff} onChange={setStaff} allowNew />
-      {staff === "new" && (
-        <div className="space-y-2.5 rounded-2xl border border-line p-3">
-          <label className="block text-xs text-muted">
-            Name on the team list
-            <input name="staffName" required maxLength={TEAM_RULES.staffNameMax} className={field} />
-          </label>
-          <label className="block text-xs text-muted">
-            Job
-            <select name="staffJob" defaultValue="seo_developer" className={field}>
-              {STAFF_JOBS.map((j) => (
-                <option key={j} value={j}>
-                  {JOB_LABELS[j]}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
+      {needsStaff(role) && <WorkProfile staff={freeStaff} value={staff} onChange={setStaff} />}
       <button type="submit" disabled={pending} className={`${primary} w-full`}>
         {pending ? "Sending…" : "Send invite"}
       </button>
       <Result state={state} />
       <p className="text-[11px] text-faint">
-        They get an email from Supabase, choose a password, then set up two-factor. Nothing is sent until you press Send.
+        They get an email from Supabase, choose a password, then set up two-factor. They join the team when they accept. Someone you removed before gets their work profile back.
       </p>
     </form>
   );
 }
 
-/** Owner: change one person's role (and team-list person), or remove them. Two taps each. */
+/** Owner: a waiting invite. Send it again (a fresh email), or cancel it. */
+export function TeamInviteControls({ email, name }: { email: string; name: string }) {
+  const [sendState, send, sending] = useActionState(inviteTeamMember, undefined);
+  const [cancelState, cancel, cancelling] = useActionState(cancelTeamInvite, undefined);
+  const [asking, setAsking] = useState(false);
+  if (cancelState?.ok) return <Result state={cancelState} />;
+  return (
+    <div className="mt-2 space-y-2">
+      {asking ? (
+        <form action={cancel} className="glass space-y-2 rounded-2xl border border-rose/30 p-3">
+          <input type="hidden" name="email" value={email} />
+          <p className="text-sm">
+            Cancel the invite for <span className="font-semibold">{name}</span>? The link in their email stops working.
+          </p>
+          <div className="flex gap-2">
+            <button type="submit" disabled={cancelling} className="pressable min-h-11 rounded-xl bg-rose/80 px-4 text-sm font-semibold text-[#fff] disabled:opacity-60">
+              {cancelling ? "Cancelling…" : "Cancel invite"}
+            </button>
+            <button type="button" onClick={() => setAsking(false)} className={btn}>
+              Keep it
+            </button>
+          </div>
+          <Result state={cancelState} />
+        </form>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <form action={send}>
+            <input type="hidden" name="email" value={email} />
+            <button type="submit" disabled={sending} className={`${btn} disabled:opacity-60`}>
+              {sending ? "Sending…" : "Send again"}
+            </button>
+          </form>
+          <button type="button" onClick={() => setAsking(true)} className="pressable min-h-11 rounded-xl px-2 text-xs font-semibold text-faint hover:text-rose">
+            Cancel invite…
+          </button>
+        </div>
+      )}
+      <Result state={sendState} />
+    </div>
+  );
+}
+
+/** Owner: change one person's role (and work profile), or remove them. Two taps each. */
 export function TeamMemberControls({ userId, name, role, current, freeStaff }: { userId: string; name: string; role: string; current: Staff | null; freeStaff: Staff[] }) {
   const [changeState, change, changing] = useActionState(changeTeamRole, undefined);
   const [removeState, remove, removing] = useActionState(removeTeamMember, undefined);
   const [nextRole, setNextRole] = useState<InviteRole>((INVITE_ROLES as readonly string[]).includes(role) ? (role as InviteRole) : "sales");
   const [staff, setStaff] = useState("");
   const [asking, setAsking] = useState<"none" | "change" | "remove">("none");
-  const missingStaff = needsStaff(nextRole) && !current && !staff;
   const changed = nextRole !== role || staff !== "";
-  const pickedName = freeStaff.find((s) => s.id === staff)?.name;
+  const pickedName = staff === "new" ? "a new work profile" : freeStaff.find((s) => s.id === staff)?.name;
 
   if (removeState?.ok) return <Result state={removeState} />;
   return (
@@ -113,7 +171,7 @@ export function TeamMemberControls({ userId, name, role, current, freeStaff }: {
         <input type="hidden" name="userId" value={userId} />
         <label className="block text-xs text-muted">
           Role
-          <select name="role" value={nextRole} onChange={(e) => { setNextRole(e.target.value as InviteRole); setAsking("none"); }} className={field}>
+          <select name="role" value={nextRole} onChange={(e) => { setNextRole(e.target.value as InviteRole); setStaff(""); setAsking("none"); }} className={field}>
             {INVITE_ROLES.map((r) => (
               <option key={r} value={r}>
                 {ROLE_LABELS[r]}
@@ -121,12 +179,12 @@ export function TeamMemberControls({ userId, name, role, current, freeStaff }: {
             ))}
           </select>
         </label>
-        {needsStaff(nextRole) && <StaffPicker role={nextRole} staff={freeStaff} value={staff} onChange={(v) => { setStaff(v); setAsking("none"); }} allowNew={false} current={current} />}
+        {needsStaff(nextRole) && <WorkProfile staff={freeStaff} value={staff} onChange={(v) => { setStaff(v); setAsking("none"); }} current={current} />}
         {asking === "change" ? (
           <div className="glass space-y-2 rounded-2xl border border-violet/30 p-3">
             <p className="text-sm">
               Change <span className="font-semibold">{name}</span> to {ROLE_LABELS[nextRole]}
-              {pickedName ? `, team-list person ${pickedName}` : ""}?
+              {pickedName ? `, work profile ${pickedName}` : ""}?
             </p>
             <div className="flex gap-2">
               <button type="submit" disabled={changing} className={primary}>
@@ -138,7 +196,7 @@ export function TeamMemberControls({ userId, name, role, current, freeStaff }: {
             </div>
           </div>
         ) : (
-          <button type="button" disabled={!changed || missingStaff} onClick={() => setAsking("change")} className={`${btn} disabled:opacity-50`}>
+          <button type="button" disabled={!changed} onClick={() => setAsking("change")} className={`${btn} disabled:opacity-50`}>
             Change role…
           </button>
         )}
@@ -152,7 +210,7 @@ export function TeamMemberControls({ userId, name, role, current, freeStaff }: {
             Remove <span className="font-semibold">{name}</span>? They lose access immediately and can&apos;t sign in.
           </p>
           <p className="text-xs text-muted">
-            Their sales target and spending caps are deleted. Their ideas, personal goals, check-ins and work history are kept. You can invite them again later.
+            Their sales target and spending caps are deleted. Their ideas, personal goals, check-ins and work history are kept. Invite the same email later to bring them back with their work profile.
           </p>
           <div className="flex gap-2">
             <button type="submit" disabled={removing} className="pressable min-h-11 rounded-xl bg-rose/80 px-4 text-sm font-semibold text-[#fff] disabled:opacity-60">

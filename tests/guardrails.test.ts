@@ -505,9 +505,9 @@ describe("cancel and quick add (0013)", () => {
     expect(actions).toMatch(/const STATUSES = \["open", "in_progress", "waiting", "blocked", "review", "done"\] as const;/);
   });
 
-  it("the only deletes in the app are the owner's Delete forever, only for things in Trash (0019), and the owner's Remove on the Team page (0044, pinned there)", () => {
+  it("the only deletes in the app are the owner's Delete forever, only for things in Trash (0019), and the owner's Remove and Cancel invite on the Team page (0044/0045, pinned there)", () => {
     const deletes = contents.flatMap(({ file, text }) => [...text.matchAll(/\.delete\(\)/g)].map(() => file));
-    expect(deletes).toEqual(["src/app/actions.ts", "src/app/actions.ts"]);
+    expect(deletes).toEqual(["src/app/actions.ts", "src/app/actions.ts", "src/app/actions.ts"]);
     const start = actions.indexOf("export async function deleteForever");
     expect(start).toBeGreaterThan(-1);
     const body = actions.slice(start, actions.indexOf("\n}\n", start));
@@ -1384,7 +1384,7 @@ describe("Sales pipeline board (0042): Scout prospects only, GoHighLevel untouch
   });
 });
 
-describe("team page (0044): invites, role changes and removals, owner only; the one admin-key exception", () => {
+describe("team page (0044 + 0045): invites, resend/cancel, role changes and removals, owner only; the one admin-key exception", () => {
   // Same results on Windows checkouts (CRLF line endings, backslash paths).
   const read = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
   const slash = (f: string) => f.replace(/\\/g, "/");
@@ -1398,8 +1398,10 @@ describe("team page (0044): invites, role changes and removals, owner only; the 
     return actions.slice(start, actions.indexOf("\n}\n", start));
   };
 
-  it("admin.ts uses exactly two admin calls: send an invite and block/unblock sign-in", () => {
-    expect([...admin.matchAll(/auth\.admin\.(\w+)/g)].map((m) => m[1])).toEqual(["inviteUserByEmail", "updateUserById"]);
+  it("admin.ts uses exactly three admin calls: send an invite, block/unblock sign-in, delete a never-accepted login", () => {
+    expect([...admin.matchAll(/auth\.admin\.(\w+)/g)].map((m) => m[1])).toEqual(["inviteUserByEmail", "updateUserById", "deleteUser"]);
+    // The delete takes only a login id the caller got from team_invite_status (pinned below).
+    expect(admin).toMatch(/export async function deleteUnacceptedInvitee\(userId: string\)[\s\S]*?auth\.admin\.deleteUser\(userId\)/);
     expect(admin).not.toMatch(/\.from\(|\.rpc\(|\.storage\b|next\/headers|NEXT_PUBLIC_/);
     // The only change it ever makes to a login is the sign-in block.
     expect(admin).toMatch(/updateUserById\(userId, \{ ban_duration: blocked \? "876000h" : "none" \}\)/);
@@ -1420,19 +1422,48 @@ describe("team page (0044): invites, role changes and removals, owner only; the 
   });
 
   it("the admin key is used only after the owner's database step", () => {
-    const callers = (name: string) => [...actions.matchAll(new RegExp(`export async function (\\w+)[\\s\\S]*?\\n\\}\\n`, "g"))].filter((m) => m[0].includes(`${name}(`)).map((m) => m[1]);
-    expect(callers("sendTeamInvite")).toEqual(["inviteTeamMember"]);
-    expect(callers("blockSignIn").sort()).toEqual(["inviteTeamMember", "removeTeamMember"]);
+    // Every function in actions.ts (exported or helper) that calls `name(`.
+    const callers = (name: string) =>
+      [...actions.matchAll(/(?:export )?async function (\w+)[\s\S]*?\n\}\n/g)].filter((m) => m[0].includes(`${name}(`) && m[1] !== name).map((m) => m[1]).sort();
+    const helper = (name: string) => {
+      const start = actions.indexOf(`async function ${name}`);
+      expect(start, name).toBeGreaterThan(-1);
+      return actions.slice(start, actions.indexOf("\n}\n", start));
+    };
+    expect(callers("sendTeamInvite")).toEqual(["sendWaitingInvite"]);
+    expect(callers("sendWaitingInvite")).toEqual(["inviteTeamMember"]);
+    expect(callers("deleteUnacceptedInvitee")).toEqual(["cancelTeamInvite", "sendWaitingInvite"]);
+    expect(callers("blockSignIn")).toEqual(["inviteTeamMember", "removeTeamMember"]);
+
+    // Invite status always comes from the owner-only view, with the database's own "unaccepted" mark.
+    const status = helper("readInviteStatus");
+    expect(status).toMatch(/\.from\("team_invite_status"\)/);
+    expect(status).toMatch(/unacceptedLogin: data\.unaccepted_login === true/);
+
+    // A login is deleted only when the database just said it never accepted (0045, B).
+    const send = helper("sendWaitingInvite");
+    expect(send).toMatch(/if \(!status\.unacceptedLogin\) \{\n\s+return \{ error:/);
+    expect(send.indexOf("if (!status.unacceptedLogin)")).toBeLessThan(send.indexOf("deleteUnacceptedInvitee("));
+    expect(send.indexOf("deleteUnacceptedInvitee(")).toBeLessThan(send.indexOf("sendTeamInvite("));
 
     const invite = fn("inviteTeamMember");
     expect(invite).toMatch(/if \(!me \|\| me\.role !== "owner"\) return/);
-    // The owner's insert (or, for a resend, reading the invite back as the owner) comes first.
-    expect(invite.indexOf('from("team_invites").insert(')).toBeGreaterThan(-1);
-    expect(invite.indexOf('from("team_invites").insert(')).toBeLessThan(invite.indexOf("sendTeamInvite("));
-    expect(invite.indexOf('.eq("email", email).maybeSingle()')).toBeLessThan(invite.indexOf("sendTeamInvite("));
+    // The owner's read of the invite status (owner + two-factor) comes before any email or delete.
+    expect(invite.indexOf("readInviteStatus(db, email)")).toBeGreaterThan(-1);
+    expect(invite.indexOf("readInviteStatus(db, email)")).toBeLessThan(invite.indexOf("sendWaitingInvite("));
+    // A new invite: the owner's insert, then a fresh status read, then the email.
+    expect(invite.indexOf('from("team_invites").insert(')).toBeLessThan(invite.lastIndexOf("sendWaitingInvite("));
+    expect(invite.indexOf("const after = await readInviteStatus(db, email)")).toBeLessThan(invite.lastIndexOf("sendWaitingInvite("));
     // Unblocking only for a login the database shows is on the team.
-    expect(invite.indexOf('from("team_members").select("user_id")')).toBeLessThan(invite.indexOf("blockSignIn("));
-    expect(invite).toMatch(/if \(!onTeam\) return \{ error:/);
+    expect(invite).toMatch(/if \(after\.row\?\.onTeam && after\.row\.loginId\) \{\n\s+const unblocked = await blockSignIn\(after\.row\.loginId, false\)/);
+
+    const cancel = fn("cancelTeamInvite");
+    expect(cancel).toMatch(/if \(!me \|\| me\.role !== "owner"\) return/);
+    expect(cancel).toMatch(/\.delete\(\)\.eq\("email", email\)\.is\("used_at", null\)\.select\("email"\)/);
+    expect(cancel.indexOf("readInviteStatus(db, email)")).toBeLessThan(cancel.indexOf(".delete()"));
+    expect(cancel.indexOf(".delete()")).toBeLessThan(cancel.indexOf("deleteUnacceptedInvitee("));
+    expect(cancel).toMatch(/if \(!data\?\.length\) return \{ error:/);
+    expect(cancel).toMatch(/if \(status\.row\.loginId && status\.row\.unacceptedLogin\) \{\n\s+const cleared = await deleteUnacceptedInvitee\(status\.row\.loginId\)/);
 
     const remove = fn("removeTeamMember");
     expect(remove).toMatch(/if \(!me \|\| me\.role !== "owner"\) return/);
@@ -1440,10 +1471,11 @@ describe("team page (0044): invites, role changes and removals, owner only; the 
     expect(remove.indexOf(".delete()")).toBeLessThan(remove.indexOf("blockSignIn("));
     expect(remove).toMatch(/if \(!data\?\.length\) return \{ error:/);
     expect(remove).toMatch(/blockSignIn\(userId, true\)/);
+    expect(remove).not.toMatch(/deleteUnacceptedInvitee/);
 
     const change = fn("changeTeamRole");
     expect(change).toMatch(/if \(!me \|\| me\.role !== "owner"\) return/);
-    expect(change).not.toMatch(/blockSignIn|sendTeamInvite/);
+    expect(change).not.toMatch(/blockSignIn|sendTeamInvite|deleteUnacceptedInvitee/);
     expect(change).toMatch(/from\("team_members"\)\.update\(patch\)\.eq\("user_id", userId\)/);
   });
 
@@ -1502,6 +1534,27 @@ describe("team page (0044): invites, role changes and removals, owner only; the 
     expect(sql).toMatch(/alter table public\.ideas add constraint ideas_created_by_fkey\s+foreign key \(created_by\) references auth\.users \(id\);/);
     expect(sql).toMatch(/alter table public\.person_goals add constraint person_goals_user_id_fkey\s+foreign key \(user_id\) references auth\.users \(id\);/);
     expect(sql).toMatch(/create trigger person_goals_for_member before insert on public\.person_goals/);
+    // Signed-out callers still get nothing.
+    expect(sql).not.toMatch(/to\s+[^;]*\banon\b/);
+  });
+  it("0045 links only accepted (confirmed) logins, keeps former members owner-only and read-only, and marks only never-accepted logins deletable", () => {
+    const sql = read("supabase/migrations/0045_team_accept_and_return.sql").replace(/--.*$/gm, "");
+    // A. Link on accept.
+    expect(sql).toMatch(/if not exists \(select 1 from auth\.users where id = p_user and email_confirmed_at is not null\) then\s+return;/);
+    expect(sql).toMatch(/if new\.email is not null and new\.email_confirmed_at is not null then\s+perform private\.link_team_invite/);
+    expect(sql).toMatch(/after update of email_confirmed_at on auth\.users\s+for each row\s+when \(old\.email_confirmed_at is null and new\.email_confirmed_at is not null\)/);
+    expect(sql).toMatch(/where lower\(email\) = new\.email and email_confirmed_at is not null;/);
+    // Never stop Supabase creating or confirming a login.
+    expect(sql.match(/exception when others then/g)?.length).toBe(2);
+    // B. The only deletable login: not confirmed, never signed in, invite unused, not on the team.
+    expect(sql).toMatch(/\(u\.id is not null and u\.email_confirmed_at is null and u\.last_sign_in_at is null\s+and i\.used_at is null\s+and not exists \(select 1 from public\.team_members tm where tm\.user_id = u\.id\)\) as unaccepted_login/);
+    expect(sql).toMatch(/where \(select auth\.jwt\(\) ->> 'aal'\) = 'aal2'\s+and \(select private\.my_role\(\)\) = 'owner';/);
+    expect(sql).toMatch(/create policy team_invites_cancel on public\.team_invites for delete to authenticated\s+using \(\(select private\.my_role\(\)\) = 'owner' and used_at is null\);/);
+    // C. Former members: owner + two-factor, select only; written only by the database.
+    expect(sql).toMatch(/create policy former_members_read on public\.former_members for select to authenticated\s+using \(\(select private\.my_role\(\)\) = 'owner'\);/);
+    expect(sql).toMatch(/create policy former_members_requires_2fa on public\.former_members as restrictive for all/);
+    expect([...sql.matchAll(/grant (\w+)[^;]* on public\.former_members/g)].map((m) => m[1])).toEqual(["select"]);
+    expect(sql).toMatch(/insert into public\.former_members \(user_id, email, display_name, role, staff_id, removed_at, removed_by\)/);
     // Signed-out callers still get nothing.
     expect(sql).not.toMatch(/to\s+[^;]*\banon\b/);
   });

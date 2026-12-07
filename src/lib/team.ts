@@ -76,3 +76,64 @@ export function passwordProblem(next: unknown, confirm: unknown): string | null 
 export function canManageMember(target: { userId: string; role: string }, meUserId: string): boolean {
   return target.userId !== meUserId && target.role !== "owner";
 }
+
+// ---------------------------------------------------------------------------
+// Work profile (0045): developers and managers need one (staff_id); sales and VAs don't.
+// ---------------------------------------------------------------------------
+
+/** The job a new work profile gets for each role that needs one. */
+export const PROFILE_JOB: Record<"developer" | "manager", StaffJob> = {
+  developer: "seo_developer",
+  manager: "client_manager",
+};
+
+/** Compares names the way people mean them: case and extra spaces ignored. */
+export function sameName(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  return norm(a) === norm(b);
+}
+
+export type ProfileChoice =
+  | { kind: "none" } // sales / VA: no work profile
+  | { kind: "use"; staffId: string } // an unlinked work profile with the same name
+  | { kind: "create"; name: string; job: StaffJob } // no match: a new one with their display name
+  | { kind: "ask"; reason: string }; // the owner picks under Advanced
+
+/**
+ * The automatic work-profile rule for a developer or manager: an exact (case/space-insensitive)
+ * name match that no other login has → use it; no match → create one with the display name;
+ * a match linked to someone else, or a name longer than the team list allows → ask.
+ * `staff[].linkedTo` = the login that has it now (null = free); `self` = the person being changed.
+ */
+export function pickWorkProfile(
+  role: string,
+  displayName: string,
+  staff: { id: string; name: string; linkedTo: string | null }[],
+  self: string | null = null,
+): ProfileChoice {
+  if (role !== "developer" && role !== "manager") return { kind: "none" };
+  const match = staff.find((s) => sameName(s.name, displayName));
+  if (match) {
+    if (match.linkedTo === null || match.linkedTo === self) return { kind: "use", staffId: match.id };
+    return { kind: "ask", reason: `The work profile "${match.name}" is already linked to another login. Pick one under "Advanced: link to a different work profile".` };
+  }
+  const name = displayName.replace(/\s+/g, " ").trim();
+  if (name.length < 1 || name.length > TEAM_RULES.staffNameMax) {
+    return { kind: "ask", reason: `The display name is too long for a work profile (${TEAM_RULES.staffNameMax} characters at most). Pick or create one under "Advanced: link to a different work profile".` };
+  }
+  return { kind: "create", name, job: PROFILE_JOB[role] };
+}
+
+/** Plain-English message for an invite email that Supabase couldn't send (0045, D). */
+export function inviteSendProblem(result: "rate_limited" | "not_authorized" | "failed" | "not_set_up"): string {
+  switch (result) {
+    case "rate_limited":
+      return "Supabase's email limit was reached. Try again in an hour, or set up SMTP.";
+    case "not_authorized":
+      return "Supabase's built-in email only reaches your Supabase team. Set up SMTP to invite others.";
+    case "not_set_up":
+      return "Sending emails isn't set up yet on the host (docs/TEAM_ACCESS.md, one-time setup). Try again once it is.";
+    default:
+      return "The email couldn't be sent. Try again in a few minutes.";
+  }
+}

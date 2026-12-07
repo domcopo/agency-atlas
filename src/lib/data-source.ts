@@ -3622,8 +3622,9 @@ export const getPipeline = cache(async (): Promise<PipelineData> => {
 });
 
 // ---------------------------------------------------------------------------
-// Team page (0044, owner only): invites, the team list with two-factor status, and the
-// team-list people not yet linked to a login. Before 0044 runs: status "needs_0044".
+// Team page (0044 + 0045, owner only): invites, the team list with two-factor status, and the
+// work profiles not yet linked to a login. Before 0044 runs: status "needs_0044". Before 0045
+// runs: invites come from team_invites and inviting is off (needs0045).
 // ---------------------------------------------------------------------------
 
 export interface TeamInviteRow {
@@ -3631,7 +3632,7 @@ export interface TeamInviteRow {
   name: string;
   role: MemberRole;
   sentAt: string;
-  /** When the invite was LINKED to a login (Supabase creates the login when the email is sent). */
+  /** When they ACCEPTED (0045: linked once their email is confirmed). Before 0045: when the login was linked. */
   usedAt: string | null;
 }
 
@@ -3647,10 +3648,12 @@ export interface TeamMemberRow {
 
 export interface TeamSetup {
   status: "ready" | "needs_0044" | "error";
+  /** 0045 hasn't run: show the invites, but inviting, sending again and cancelling are off. */
+  needs0045: boolean;
   me: string;
   invites: TeamInviteRow[];
   members: TeamMemberRow[];
-  /** Team-list people not linked to any login: the ones a new invite or a role change can use. */
+  /** Work profiles (staff) not linked to any login: the ones Advanced can pick. */
   freeStaff: { id: string; name: string; job: string }[];
 }
 
@@ -3659,14 +3662,20 @@ export const getTeamSetup = cache(async (): Promise<TeamSetup | null> => {
   const me = await getMember();
   if (!me || me.role !== "owner") return null;
   const db = await createDatabaseClient();
-  const empty: TeamSetup = { status: "ready", me: me.userId, invites: [], members: [], freeStaff: [] };
-  const [inv, team, staff] = await Promise.all([
-    db.from("team_invites").select("email, display_name, role, created_at, used_at").order("created_at", { ascending: false }).limit(200),
+  const empty: TeamSetup = { status: "ready", needs0045: false, me: me.userId, invites: [], members: [], freeStaff: [] };
+  const inviteCols = "email, display_name, role, created_at, used_at";
+  const [status, team, staff] = await Promise.all([
+    db.from("team_invite_status").select(inviteCols).order("created_at", { ascending: false }).limit(200),
     db.from("team_overview").select("user_id, display_name, role, staff_id, staff_name, two_factor_on, last_sign_in_at").order("display_name").limit(200),
     db.from("staff").select("id, name, role").order("name").limit(500),
   ]);
   const missing = (code?: string) => code === "42P01" || code === "PGRST205";
-  if (missing(inv.error?.code) || missing(team.error?.code)) return { ...empty, status: "needs_0044" };
+  if (missing(team.error?.code)) return { ...empty, status: "needs_0044" };
+  const needs0045 = missing(status.error?.code);
+  const inv = needs0045
+    ? await db.from("team_invites").select(inviteCols).order("created_at", { ascending: false }).limit(200)
+    : status;
+  if (missing(inv.error?.code)) return { ...empty, status: "needs_0044" };
   if (inv.error || team.error || staff.error) return { ...empty, status: "error" };
 
   const invites: TeamInviteRow[] = (inv.data ?? []).flatMap((r) => {
@@ -3691,5 +3700,5 @@ export const getTeamSetup = cache(async (): Promise<TeamSetup | null> => {
   const freeStaff = (staff.data ?? [])
     .filter((s) => !linked.has(String(s.id)))
     .map((s) => ({ id: String(s.id), name: String(s.name), job: String(s.role) }));
-  return { status: "ready", me: me.userId, invites, members, freeStaff };
+  return { status: "ready", needs0045, me: me.userId, invites, members, freeStaff };
 });

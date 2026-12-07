@@ -1,7 +1,7 @@
 # Giving a team member a login
 
-Only the owner adds, changes and removes people. Since update **0044** this happens in
-Atlas: **Account → Team**. Sign-ups from the public stay turned off. The SQL way is kept
+Only the owner adds, changes and removes people. Since updates **0044** and **0045** this
+happens in Atlas: **Account → Team**. Sign-ups from the public stay turned off. The SQL way is kept
 at the end as a fallback (before 0044 runs, or to fix something by hand).
 
 ## Pick a role first
@@ -18,16 +18,26 @@ Rule of thumb: people who lead client work → **manager**; virtual assistants w
 communication → **va**. SEO developers → **developer**. Salespeople → **sales** (then link them
 to their GoHighLevel user and set a target in Sales → Setup).
 
-**Team-list person** (`staff_id`): the person's entry on the team list, which work orders are
-assigned to. **Required for developers and managers** (developers see only their own work;
-managers need it for "My Work"). Optional for sales and VAs. The owner role can never be
-given from the app.
+**Work profile** (`staff_id`, the person's entry on the team list): what work orders are
+assigned to. **Developers and managers need one** (developers see only their own work through
+it; managers need it for "My Work"). Sales and VAs don't, so the form doesn't ask. For a
+developer or manager, Atlas picks it **automatically**:
+- a work profile with the **same name** as their display name (capitals and extra spaces
+  ignored) that no other login has → that one;
+- no work profile with that name → Atlas **creates** one with their display name (developer →
+  SEO developer, manager → client manager);
+- the matching one belongs to someone else, or the name is longer than 40 characters → Atlas
+  asks you to pick under **Advanced: link to a different work profile** (any free one, or
+  **New work profile…** with its own name and job).
+
+The owner role can never be given from the app.
 
 The database enforces all of this (0044 + break-in tests). Hiding a button is not what protects the data.
 
 ## One-time setup (owner, before the first invite)
 
-1. **Run update 0044** in the Supabase SQL Editor (`supabase/migrations/0044_team_invites.sql`).
+1. **Run updates 0044 and 0045** in the Supabase SQL Editor, in that order
+   (`supabase/migrations/0044_team_invites.sql`, then `0045_team_accept_and_return.sql`).
 2. **Vercel → Settings → Environment Variables** (Production), then redeploy:
    - `SUPABASE_SECRET_KEY`: Supabase → Project Settings → API Keys → a **secret** key
      (starts `sb_secret_`). Tick **Sensitive**. Never put it anywhere else.
@@ -38,31 +48,44 @@ The database enforces all of this (0044 + break-in tests). Hiding a button is no
    (the standard link doesn't reach Atlas's `/auth/confirm` step).
 5. **Supabase → Authentication → SMTP Settings**: set up your own email sender. Supabase's
    built-in sender only delivers to members of your Supabase organization and only a few
-   emails an hour, so staff invites won't arrive without this.
+   emails an hour, so staff invites won't arrive without this. If you skip it, Atlas says so:
+   "Supabase's built-in email only reaches your Supabase team…" or "Supabase's email limit
+   was reached…".
 
 ## Add a person (Account → Team)
 
-1. Fill in their **email**, **display name** (what Atlas calls them), **role**, and **team-list
-   person** (pick someone not yet linked, or **New person…** with a name and job).
+1. Fill in their **email**, **display name** (what Atlas calls them) and **role**. For a
+   developer or manager the work profile is automatic (see above); open **Advanced** only to
+   pick a different one.
 2. **Send invite.** Atlas saves the invite (the database checks you're the owner, with
-   two-factor), then Supabase emails them. Their login is linked to the team right away;
-   the invite list says **Linked**. That does *not* mean they've signed in yet: check
-   **Two-factor** and **Last sign-in** in the team list.
-3. They open the email link → **Step 1 of 2: choose your password** (12–72 characters) →
-   **set up two-factor** on their phone → Home, with their role.
+   two-factor), then Supabase emails them. The invite list says **Waiting**: they have **no
+   access** until they open the email link.
+3. They open the email link → they're on the team now (the invite says **Joined**) →
+   **Step 1 of 2: choose your password** (12–72 characters) → **set up two-factor** on their
+   phone → Home, with their role.
+
+On a **Waiting** invite:
+- **Send again**: sends a fresh email (the old link stops working). Use it if the email got
+  lost or the link expired.
+- **Cancel invite…**: the invite is deleted and the link in their email no longer gives access.
+
+Both only ever delete a login that has **never been accepted** (not confirmed, never signed
+in, not on the team). The database marks which logins those are; Atlas checks that mark,
+as you, right before. A confirmed or signed-in login is never deleted.
 
 Tips:
 - Open invite links in a private window or on the person's own device. If you're signed in
   on the same browser, the link sends you Home instead.
-- "That invite link has expired or was already used" → add the same email again: Atlas sends
-  a fresh email. (Some email systems "pre-open" links to scan them, which can use them up.)
+- "That invite link has expired or was already used" → press **Send again** on their invite.
+  (Some email systems "pre-open" links to scan them, which can use them up.)
 - Try it first with a test VA login (your own second email) and look around as them.
 
 ## Change someone's role (Account → Team)
 
-Pick the new role in their card → **Change role…** → confirm "Change X to <role>?". Developers
-and managers need a team-list person; pick one when asked. It applies on their next page load.
-You can't change your own role or another owner's.
+Pick the new role in their card → **Change role…** → confirm "Change X to <role>?". Making
+someone a developer or manager uses the same automatic work-profile rule (a profile they
+already have is kept). It applies on their next page load. You can't change your own role or
+another owner's.
 
 ## Remove a person (Account → Team)
 
@@ -77,8 +100,15 @@ You can't change your own role or another owner's.
   released or reassigned (the database refuses).
 - The removal is written to the activity history by the database.
 
-**Add them back:** invite the same email again. Their existing login is linked again, their
-sign-in is unblocked, and they sign in with their existing password.
+Atlas (the database) also remembers them as a **former member**: their login, work profile,
+display name, email and when. Only you can see that, with two-factor; nobody can edit it.
+
+**Add them back:** invite the same email again (any role). Their existing login is linked
+again at once, their sign-in is unblocked, and they sign in with their existing password.
+Atlas says **"Welcome back: their work history is restored."**: they get the **same work
+profile**, so their work orders and history are theirs again. If that work profile belongs
+to someone else by then, they come back without it and Atlas says so (developers and
+managers then get one by the automatic rule).
 
 ## Where they sign in
 
@@ -86,7 +116,7 @@ Atlas is hosted: send them the app address privately. It works on any phone or c
 
 ---
 
-## Fallback: the SQL way (before 0044, or to fix something by hand)
+## Fallback: the SQL way (before 0044/0045, or to fix something by hand)
 
 The SQL Editor has no signed-in person, so these changes are allowed but **not** written to the
 activity history.
@@ -125,4 +155,5 @@ where user_id = (select id from auth.users where email = 'their@email.com');
 
 Their check-in history stays, which is also why Supabase may refuse to fully delete a user who
 logged check-ins. That's expected. After 0044, removing someone this way also deletes their used
-invite, so the Team page can invite the same email again.
+invite, so the Team page can invite the same email again; after 0045 it also remembers them as
+a former member (with no "removed by").

@@ -1,7 +1,8 @@
-# Team page plan (0044): invites, team list, change role, remove
+# Team page plan (0044 + 0045): invites, team list, change role, remove, link on accept, former members
 
-Status: **approved by the owner 2026-12-07, built on branch `login-fix`, not yet tested** (the owner
-runs `npm run check` and `npm run test:rls`). Migration `0044_team_invites.sql` has not run anywhere.
+Status: **0044 approved and run on live 2026-12-07. 0045 approved 2026-12-07, built on branch
+`login-fix`, not yet tested** (the owner runs `npm run check` and `npm run test:rls`) and not run
+anywhere. Section "0045" below supersedes the 0044 notes it mentions.
 How-to for the owner: `docs/TEAM_ACCESS.md`.
 
 ## What it does
@@ -62,7 +63,46 @@ which `/login` bounced back to `/`).
   trigger keeps "goals only for team members".
 - Managers can read the new history lines (activity is owner + managers); they have no client, so
   they don't show on client timelines.
-- Resend = add the same email again. If they already finished signing up, Supabase answers
-  "already has a login" and Atlas checks they're on the team before unblocking them.
+- (0044) Resend = add the same email again. Replaced in 0045 by **Send again** / **Cancel invite**.
 - Owner setup steps (secret key, SITE_URL, redirect URL, invite email template, own SMTP sender):
   `docs/TEAM_ACCESS.md`.
+
+## 0045: link on accept, resend/cancel, former members, automatic work profile
+
+How the pieces fit: `private.link_team_invite` is still the only place a login joins the team.
+- **A. Link on accept.** It now links only a **confirmed** login. Supabase creates the login,
+  unconfirmed, when the invite email goes out. When the person opens the link, Supabase confirms
+  the email; a new trigger (`link_team_invite_on_confirm`, after update of `email_confirmed_at`)
+  links them. A login that was already confirmed (a returning person) is linked as soon as the
+  invite is added. `used_at` now means **accepted**: the list says Waiting / Joined. The two
+  auth.users triggers keep "never block Supabase" (exception → warning, no link = no access).
+- **C. Former members.** On removal, `team_members_history` also writes `former_members`
+  (login, email, display name, role, work profile, when, by whom; owner + two-factor, select
+  only, no app writes). When that login joins again, the link step gives back the same work
+  profile when the invite names none (or the same one) and no other login has it, deletes the
+  former row, and writes "X came back as role (work history restored)" to history.
+- **B. Resend / cancel** is safe only because of A: an unaccepted invite leaves a login that is
+  unconfirmed, never signed in and not on the team. The owner-only view `team_invite_status`
+  marks exactly those (`unaccepted_login`). The app reads it, as the owner, and only then calls
+  `deleteUnacceptedInvitee` (`auth.admin.deleteUser`, the third and last admin call) to send a
+  fresh invite (**Send again**) or after deleting the waiting invite (**Cancel invite**; new
+  delete rule `team_invites_cancel`: owner, `used_at is null`). A returning person's login
+  is confirmed, so it is never deleted: it is relinked and unblocked.
+- **Work profile** (`pickWorkProfile` in `src/lib/team.ts`, tested): sales/VA none; developer /
+  manager: same-name free profile → use; none → create with the display name (developer →
+  seo_developer, manager → client_manager); taken by someone else or name > 40 → ask under
+  "Advanced: link to a different work profile". Role changes use the same rule.
+- **D. Send errors** in plain English (`inviteSendProblem`): Supabase's email limit, built-in
+  email only reaching the Supabase team. Logs carry the error code only.
+- **E. Tests:** `supabase/tests/10_rls_break_in.sql` section 7ck (rewritten for link-on-accept)
+  and 7cl (former members, invite status marks, cancel, remove → invite again restores the work
+  profile; taken profile → back without it); guardrails "team page (0044 + 0045)".
+
+Known edges (0045):
+- Before 0045 runs, the Team page still lists invites and people, but inviting is off ("needs 0045").
+- People linked under 0044 before they accepted stay linked (0045 doesn't undo links).
+- Send again re-checks the database just before deleting the unaccepted login; if the person
+  accepts in that same second, the check can be a moment old. Cancel deletes the invite first,
+  so someone who accepts after that can't join with it.
+- An orphan work profile can be left if an invite is refused after Atlas created the profile
+  (no deletes on `staff` from the app); it shows under Advanced and can be reused.

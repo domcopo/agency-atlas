@@ -43,7 +43,7 @@ This document describes the controls that exist today and the ones still planned
 | 6 | AI with no tools; tenant-filtered minimal inputs; structured cited output; output encoding; prompt-injection test set; human sign-off |
 | 7 | Independent security review where appropriate; incident runbook; restore drill |
 
-## The one Supabase admin-key exception (Team page, 0044)
+## The one Supabase admin-key exception (Team page, 0044 + 0045)
 
 Approved by the owner on 2026-12-07 (`docs/TEAM_ACCESS.md`, `docs/TEAM_INVITES_PLAN.md`).
 
@@ -52,18 +52,26 @@ Approved by the owner on 2026-12-07 (`docs/TEAM_ACCESS.md`, `docs/TEAM_INVITES_P
 - **Where:** only `src/lib/supabase/admin.ts` reads it. That file is imported only by
   `src/app/actions.ts`. The key lives only in Vercel (marked Sensitive): never in `.env.example`,
   chat, logs or Git, never `NEXT_PUBLIC_`. `src/lib/supabase/server.ts` still refuses secret keys.
-- **Why:** Supabase can only send an invite email (`inviteUserByEmail`) and block a removed
-  person's sign-in (`updateUserById` with a ban) with the admin key. Those are the only two admin
-  calls, pinned by `tests/guardrails.test.ts` ("team page (0044)").
+- **Why:** Supabase can only send an invite email (`inviteUserByEmail`), block a removed
+  person's sign-in (`updateUserById` with a ban) and delete a login (`deleteUser`) with the admin
+  key. Those are the only three admin calls, pinned by `tests/guardrails.test.ts` ("team page").
+  `deleteUser` (0045) is only for a login that never accepted its invite (not confirmed, never
+  signed in, not on the team), to send the invite again or cancel it.
 - **How it's limited:** every use comes after the owner's own database step, run as the owner,
-  which the database checks (owner + two-factor): the `team_invites` insert (or reading the invite
-  back, for a resend) before an email, and the `team_members` delete before a sign-in block. So
-  the key only ever emails addresses the owner approved, and only blocks people the owner removed.
+  which the database checks (owner + two-factor): reading `team_invite_status` (and the
+  `team_invites` insert, for a new invite) before an email; the `team_members` delete before a
+  sign-in block; and, before deleting a login, the database's own `unaccepted_login` mark read
+  as the owner (cancel also deletes the waiting invite first). So the key only ever emails
+  addresses the owner approved, only blocks people the owner removed, and never deletes a
+  confirmed or signed-in login. (One known edge: if someone accepts in the same second the owner
+  presses Send again, the fresh check can be a moment old.)
   Logs carry error codes only (no emails, ids or keys).
 - **Database side (0044):** invites are owner + two-factor only and can never give the `owner` role;
   role changes and removals are owner-only, never on your own row or an owner row; a guard trigger
   checks every role/team-list change whichever update rule allowed it; history is written by the
-  database. Break-in tests: `supabase/tests/10_rls_break_in.sql`, section 7ck.
+  database. 0045: a login joins only once it is confirmed (accepted); `former_members` is owner +
+  two-factor, read-only for everyone. Break-in tests: `supabase/tests/10_rls_break_in.sql`,
+  sections 7ck and 7cl.
 - **If it leaks:** Supabase → Project Settings → API Keys → revoke that secret key, make a new one,
   update Vercel, then follow "If a secret leaks" below.
 
