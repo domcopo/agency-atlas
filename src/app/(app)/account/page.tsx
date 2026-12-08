@@ -19,6 +19,15 @@ export default async function AccountPage() {
       <PageHeader title="Account" subtitle={me ? `Signed in as ${me.name} (${me.role})` : undefined} backHref="/" backLabel="Home" />
       {me ? (
         <>
+          {me.role === "owner" && (
+            <>
+              <SectionTitle>Team</SectionTitle>
+              <GlassCard href="/account/team" label="Team: add people, change roles, remove access">
+                <p className="font-semibold">Team</p>
+                <p className="mt-0.5 text-xs text-muted">Add people, change roles, remove access. Owner only.</p>
+              </GlassCard>
+            </>
+          )}
           <SectionTitle>Change password</SectionTitle>
           <GlassCard>
             <PasswordForm />

@@ -3,7 +3,9 @@
 // - Server only. Settings have no NEXT_PUBLIC_ prefix, so they never reach the browser.
 // - Uses the PUBLISHABLE key plus the signed-in person's session. That means every
 //   query runs AS that person, and the database's row-level security decides what
-//   they can see. There is no admin ("secret"/service-role) key anywhere in this app.
+//   they can see. This file refuses admin ("secret") keys. The ONE exception in the app is
+//   src/lib/supabase/admin.ts (team invites and sign-in blocks only, 0044), which reads
+//   its own setting and is imported only by src/app/actions.ts.
 // - When the settings are missing, the app stays in local mode (private file or demo).
 
 import { createServerClient } from "@supabase/ssr";

@@ -111,7 +111,10 @@ import { applyWords, AUDIT_WORDS_SCHEMA, AUDIT_WORDS_TASK, wordsInput } from "@/
 import { nyDate } from "@/lib/audit/spend";
 import { PROJECT_PROMPT_MAX } from "@/lib/audit/project-prompt";
 import { buildProjectBrief, isResultUrl, MOVE_TO, nextBusinessDay, REQUEST_LIMITS, requestMoves, type RequestMove } from "@/lib/audit/request";
-import { COOKIE_OPTIONS, createDatabaseClient, getCurrentMember, isDatabaseConfigured } from "@/lib/supabase/server";
+import { COOKIE_OPTIONS, createDatabaseClient, getCurrentMember, getTwoFactorState, isDatabaseConfigured } from "@/lib/supabase/server";
+import { blockSignIn, deleteUnacceptedInvitee, sendTeamInvite } from "@/lib/supabase/admin";
+import { asInviteRole, asStaffJob, cleanEmail, cleanName, inviteSendProblem, needsStaff, passwordProblem, pickWorkProfile, ROLE_LABELS, TEAM_RULES } from "@/lib/team";
+import { WELCOME_COOKIE } from "@/lib/welcome";
 import { readAllRows } from "@/lib/paging";
 
 const SERVICES = ["SEO", "Ads", "Website"] as const;
@@ -245,6 +248,324 @@ export async function changePassword(_prev: { error?: string; ok?: boolean } | u
     return { error: "Couldn't change the password. Try again." };
   }
   return { ok: true };
+}
+
+/**
+ * First sign-in from a team invite (0044): choose a password. Only with the welcome cookie
+ * that /auth/confirm sets after checking the invite link, and only before two-factor is set
+ * up (afterwards, passwords change under Account, with two-factor). Never logged.
+ */
+export async function setFirstPassword(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
+  await notWhilePreviewing();
+  if (!isDatabaseConfigured()) return { error: "The database isn't connected yet." };
+  const problem = passwordProblem(form.get("password"), form.get("confirm"));
+  if (problem) return { error: problem };
+  const jar = await cookies();
+  if (!jar.has(WELCOME_COOKIE)) return { error: "This step has timed out. Ask the owner for a new invite link." };
+  const db = await createDatabaseClient();
+  const { data: claims } = await db.auth.getClaims();
+  if (!claims?.claims?.sub) return { error: "This step has timed out. Ask the owner for a new invite link." };
+  if ((await getTwoFactorState()) === "enabled") return { error: "Two-factor is already set up. Change your password under Account instead." };
+  const { error } = await db.auth.updateUser({ password: String(form.get("password")) });
+  if (error) {
+    console.warn(`First password refused: ${error.code ?? error.status}`);
+    if (error.code === "weak_password") return { error: "That password is too easy to guess. Try a longer one." };
+    if (error.code === "reauthentication_needed") return { error: "For safety, ask the owner for a new invite link." };
+    return { error: "Couldn't save the password. Try again." };
+  }
+  jar.delete(WELCOME_COOKIE);
+  redirect("/mfa");
+}
+
+// ---------------------------------------------------------------------------
+// Team page (0044 + 0045, owner only): invite, send again, cancel, change role, remove.
+// Each one does its database step AS THE OWNER first, so the database's rules (owner +
+// two-factor, never your own row, never an owner row, never 'owner') decide. Only then is
+// the admin key used (src/lib/supabase/admin.ts), and only for an email or login the
+// database just approved. A login is deleted only when team_invite_status (read as the
+// owner, just before) says unaccepted_login: not confirmed, never signed in, not on the
+// team. Never logs emails, names or ids.
+// ---------------------------------------------------------------------------
+
+export type TeamFormState = { error?: string; ok?: string } | undefined;
+
+const NEEDS_0044 = "This needs database update 0044 first (supabase/migrations/0044_team_invites.sql).";
+const NEEDS_0045 = "This needs database update 0045 first (supabase/migrations/0045_team_accept_and_return.sql).";
+const WELCOME_BACK = "Welcome back: their work history is restored.";
+
+type TeamDb = Awaited<ReturnType<typeof createDatabaseClient>>;
+
+interface InviteStatus {
+  usedAt: string | null;
+  loginId: string | null;
+  loginConfirmed: boolean;
+  onTeam: boolean;
+  unacceptedLogin: boolean;
+}
+
+/** One invite's state, read as the owner (0045 view: owner + two-factor only). */
+async function readInviteStatus(db: TeamDb, email: string): Promise<{ row: InviteStatus | null } | { error: string }> {
+  const { data, error } = await db
+    .from("team_invite_status")
+    .select("used_at, login_id, login_confirmed, on_team, unaccepted_login")
+    .eq("email", email)
+    .maybeSingle();
+  if (error) return { error: MISSING_TABLE.has(error.code ?? "") ? NEEDS_0045 : "Couldn't reach the database. Try again." };
+  if (!data) return { row: null };
+  return {
+    row: {
+      usedAt: typeof data.used_at === "string" ? data.used_at : null,
+      loginId: typeof data.login_id === "string" ? data.login_id : null,
+      loginConfirmed: data.login_confirmed === true,
+      onTeam: data.on_team === true,
+      unacceptedLogin: data.unaccepted_login === true,
+    },
+  };
+}
+
+/** Every work profile (staff row) and the login that has it now (null = free). */
+async function readWorkProfiles(db: TeamDb): Promise<{ id: string; name: string; linkedTo: string | null }[] | null> {
+  const [staff, team] = await Promise.all([
+    db.from("staff").select("id, name").limit(500),
+    db.from("team_members").select("user_id, staff_id").limit(500),
+  ]);
+  if (staff.error || team.error) return null;
+  const holder = new Map<string, string>();
+  for (const t of team.data ?? []) if (typeof t.staff_id === "string") holder.set(t.staff_id, String(t.user_id));
+  return (staff.data ?? []).map((s) => ({ id: String(s.id), name: String(s.name), linkedTo: holder.get(String(s.id)) ?? null }));
+}
+
+async function createWorkProfile(db: TeamDb, name: string, job: string): Promise<{ staffId: string } | { error: string }> {
+  const added = await db.from("staff").insert({ name, role: job }).select("id").single();
+  if (added.error || !added.data) {
+    if (added.error?.code === "23505") return { error: "A work profile with that name already exists. Pick it under \"Advanced: link to a different work profile\"." };
+    return { error: "Couldn't add the work profile. Try again." };
+  }
+  return { staffId: String(added.data.id) };
+}
+
+/**
+ * The work profile for a developer or manager: the owner's pick under Advanced (an existing
+ * one, or "new" with a name and job), else the automatic rule (pickWorkProfile in team.ts).
+ * Sales and VAs get none. `self` = the person whose role is changing (their own profile counts as free).
+ */
+async function resolveWorkProfile(db: TeamDb, form: FormData, role: string, displayName: string, self: string | null): Promise<{ staffId: string | null; note: string } | { error: string }> {
+  if (!needsStaff(role)) return { staffId: null, note: "" };
+  const pick = text(form, "staff", 40);
+  if (pick === "new") {
+    const staffName = cleanName(form.get("staffName"), TEAM_RULES.staffNameMax);
+    const job = asStaffJob(form.get("staffJob"));
+    if (!staffName || !job) return { error: "For a new work profile, type a name (up to 40 characters) and pick a job." };
+    const made = await createWorkProfile(db, staffName, job);
+    return "error" in made ? made : { staffId: made.staffId, note: ` New work profile: ${staffName}.` };
+  }
+  if (pick) {
+    if (!isUuid(pick)) return { error: "Pick a work profile from the list." };
+    return { staffId: pick, note: "" };
+  }
+  const profiles = await readWorkProfiles(db);
+  if (!profiles) return { error: "Couldn't read the work profiles. Try again." };
+  const choice = pickWorkProfile(role, displayName, profiles, self);
+  if (choice.kind === "ask") return { error: choice.reason };
+  if (choice.kind === "use") return { staffId: choice.staffId, note: "" };
+  if (choice.kind === "create") {
+    const made = await createWorkProfile(db, choice.name, choice.job);
+    return "error" in made ? made : { staffId: made.staffId, note: ` New work profile: ${choice.name}.` };
+  }
+  return { staffId: null, note: "" };
+}
+
+/**
+ * Sends (or re-sends) the invite email for a WAITING invite. If an earlier email already
+ * created a login that was never accepted, that login is deleted first so Supabase can send
+ * a fresh one. `status` must have just been read as the owner.
+ */
+async function sendWaitingInvite(email: string, status: InviteStatus | null): Promise<{ error: string } | null> {
+  if (status?.loginId) {
+    if (!status.unacceptedLogin) {
+      return { error: "They already have a login that accepted or signed in, but it isn't linked to the team (for example, its work profile is linked to another login). Nothing was sent." };
+    }
+    const cleared = await deleteUnacceptedInvitee(status.loginId);
+    if (cleared !== "done") return { error: cleared === "not_set_up" ? `Invite saved. ${inviteSendProblem("not_set_up")}` : "Couldn't clear the earlier invite. Try again in a minute." };
+  }
+  const sent = await sendTeamInvite(email);
+  if (sent === "sent") return null;
+  if (sent === "already_has_login") return { error: "They already have a login that isn't linked to the team. Nothing was sent." };
+  return { error: `Invite saved. ${inviteSendProblem(sent)}` };
+}
+
+/** Owner: add a team member, or send a waiting invite again. */
+export async function inviteTeamMember(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can add team members." };
+  const email = cleanEmail(form.get("email"));
+  if (!email) return { error: "Type a valid email address." };
+
+  const db = await createDatabaseClient();
+  // The database's proof (owner + two-factor) before anything else; also says if 0045 ran.
+  const before = await readInviteStatus(db, email);
+  if ("error" in before) return { error: before.error };
+
+  if (before.row) {
+    if (before.row.onTeam || before.row.usedAt) return { ok: "They're already on the team. Nothing was sent." };
+    const problem = await sendWaitingInvite(email, before.row);
+    revalidatePath("/account/team");
+    if (problem) return problem;
+    return { ok: "Invite sent again (the earlier name and role are kept). It says Waiting until they accept." };
+  }
+
+  const name = cleanName(form.get("name"), TEAM_RULES.nameMax);
+  if (!name) return { error: "Type a display name (1 to 60 characters)." };
+  const role = asInviteRole(form.get("role"));
+  if (!role) return { error: "Pick a role: manager, developer, sales or VA." };
+
+  // A returning person (removed before)? Their former work profile comes back if it's free.
+  const former = await db.from("former_members").select("staff_id").eq("email", email).maybeSingle();
+  const formerStaff = typeof former.data?.staff_id === "string" ? former.data.staff_id : null;
+  const returning = Boolean(former.data);
+  let formerFree = false;
+  if (formerStaff) {
+    const holder = await db.from("team_members").select("user_id").eq("staff_id", formerStaff).maybeSingle();
+    formerFree = !holder.error && !holder.data;
+  }
+
+  let staffId: string | null = null;
+  let note = "";
+  if (returning && formerFree && !text(form, "staff", 40)) {
+    staffId = formerStaff; // also what the database does on its own when the invite names none
+  } else {
+    const profile = await resolveWorkProfile(db, form, role, name, null);
+    if ("error" in profile) return { error: profile.error };
+    staffId = profile.staffId;
+    note = profile.note;
+  }
+  if (returning && formerStaff && !formerFree) note += " Their former work profile is linked to someone else now, so they were added without it.";
+
+  const saved = await db.from("team_invites").insert({ email, display_name: name, role, staff_id: staffId });
+  if (saved.error) {
+    const code = saved.error.code ?? "";
+    if (MISSING_TABLE.has(code)) return { error: NEEDS_0044 };
+    if (code === "42501") return { error: "The database refused: only the owner, signed in with two-factor, can add people." };
+    if (code === "23514") return { error: "The database refused the email, name or role. Check them and try again." };
+    if (code === "23503") return { error: "That work profile wasn't found. Reload the page and pick again." };
+    if (code === "23505") return { error: "That email was just invited. Reload the page." };
+    return { error: "Couldn't save the invite. Try again." };
+  }
+  revalidatePath("/account/team");
+
+  // A login that already accepted (a returning person) is linked by the database at once.
+  const after = await readInviteStatus(db, email);
+  if ("error" in after) return { error: `Invite saved. ${after.error}` };
+  if (after.row?.onTeam && after.row.loginId) {
+    const unblocked = await blockSignIn(after.row.loginId, false); // harmless if they weren't blocked
+    if (unblocked !== "done") return { error: "They're on the team again, but their sign-in couldn't be unblocked. Try again in a minute." };
+    const linked = await db.from("team_members").select("staff_id").eq("user_id", after.row.loginId).maybeSingle();
+    const restored = returning && formerStaff !== null && linked.data?.staff_id === formerStaff;
+    return { ok: `${restored ? `${WELCOME_BACK} ` : ""}They're on the team and sign in with their existing password.${note}` };
+  }
+  const problem = await sendWaitingInvite(email, after.row);
+  if (problem) return problem;
+  const restoring = returning && formerStaff !== null && staffId === formerStaff;
+  return { ok: `${restoring ? `${WELCOME_BACK} ` : ""}Invite sent. They'll get an email to choose a password, then set up two-factor. It says Waiting until they accept.${note}` };
+}
+
+/** Owner: cancel a waiting invite. Deletes the invite row (the database checks owner + two-factor + unused), then the never-accepted login, if any. */
+export async function cancelTeamInvite(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can cancel invites." };
+  const email = cleanEmail(form.get("email"));
+  if (!email) return { error: "Pick an invite from the list." };
+
+  const db = await createDatabaseClient();
+  const status = await readInviteStatus(db, email);
+  if ("error" in status) return { error: status.error };
+  if (!status.row) return { error: "That invite is gone already. Reload the page." };
+  if (status.row.usedAt || status.row.onTeam) return { error: "They already joined. To take their access away, use Remove in the team list." };
+
+  const { data, error } = await db.from("team_invites").delete().eq("email", email).is("used_at", null).select("email");
+  if (error) {
+    if (error.code === "42501") return { error: NEEDS_0045 };
+    return { error: "Couldn't cancel the invite. Try again." };
+  }
+  if (!data?.length) return { error: "The database refused: the invite may have just been accepted. Reload the page." };
+  revalidatePath("/account/team");
+
+  if (status.row.loginId && status.row.unacceptedLogin) {
+    const cleared = await deleteUnacceptedInvitee(status.row.loginId);
+    if (cleared !== "done") return { error: "Invite cancelled: they can't join with it. But their unused login couldn't be cleared, so the email can't be invited again until it is. Try Cancel again later, or delete the unconfirmed user in Supabase → Authentication → Users." };
+  }
+  return { ok: "Invite cancelled. The link in their email no longer gives access." };
+}
+
+/** Owner: change another (non-owner) person's role, and their work profile when needed. No admin key. */
+export async function changeTeamRole(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can change roles." };
+  const userId = text(form, "userId", 40);
+  if (!isUuid(userId)) return { error: "Pick a person from the list." };
+  if (userId === me.userId) return { error: "You can't change your own role." };
+  const role = asInviteRole(form.get("role"));
+  if (!role) return { error: "Pick a role: manager, developer, sales or VA." };
+
+  const db = await createDatabaseClient();
+  const current = await db.from("team_members").select("display_name, role, staff_id").eq("user_id", userId).maybeSingle();
+  if (current.error || !current.data) return { error: "That person isn't on the team any more. Reload the page." };
+  if (current.data.role === "owner") return { error: "An owner's role can't be changed here." };
+  const name = current.data.display_name as string;
+  const has = typeof current.data.staff_id === "string" ? current.data.staff_id : null;
+
+  // Same rule as invites: keep their work profile, or the Advanced pick, or the automatic one.
+  const patch: { role: string; staff_id?: string } = { role };
+  let note = "";
+  if (needsStaff(role) && (text(form, "staff", 40) || !has)) {
+    const profile = await resolveWorkProfile(db, form, role, name, userId);
+    if ("error" in profile) return { error: profile.error };
+    if (profile.staffId && profile.staffId !== has) patch.staff_id = profile.staffId;
+    note = profile.note;
+  }
+  const { data, error } = await db.from("team_members").update(patch).eq("user_id", userId).select("user_id");
+  if (error) {
+    if (error.code === "42501") return { error: "The database refused the change. If update 0044 hasn't run yet, run it first." };
+    if (error.code === "23505") return { error: "That work profile is already linked to another login." };
+    return { error: "Couldn't change the role. Try again." };
+  }
+  if (!data?.length) return { error: "The database refused the change (owners and your own row can't be changed)." };
+  revalidatePath("/account/team");
+  return { ok: `${name} is now ${ROLE_LABELS[role]}. It applies on their next page load.${note}` };
+}
+
+/** Owner: remove another (non-owner) person. Deletes their team row first; only then blocks their sign-in. */
+export async function removeTeamMember(_prev: TeamFormState, form: FormData): Promise<TeamFormState> {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can remove people." };
+  const userId = text(form, "userId", 40);
+  if (!isUuid(userId)) return { error: "Pick a person from the list." };
+  if (userId === me.userId) return { error: "You can't remove yourself." };
+
+  const db = await createDatabaseClient();
+  const current = await db.from("team_members").select("display_name, role").eq("user_id", userId).maybeSingle();
+  if (current.error || !current.data) return { error: "That person isn't on the team any more. Reload the page." };
+  if (current.data.role === "owner") return { error: "An owner can't be removed here." };
+  const name = current.data.display_name as string;
+
+  const { data, error } = await db.from("team_members").delete().eq("user_id", userId).select("user_id");
+  if (error) {
+    if (error.code === "23503") return { error: `${name} still has Scout prospects assigned. Release or reassign them first, then remove ${name}.` };
+    if (error.code === "42501") return { error: "The database refused. If update 0044 hasn't run yet, run it first." };
+    return { error: "Couldn't remove them. Try again." };
+  }
+  if (!data?.length) return { error: "The database refused (owners and your own row can't be removed). If update 0044 hasn't run yet, run it first." };
+  revalidatePath("/account/team");
+
+  const blocked = await blockSignIn(userId, true);
+  if (blocked !== "done") {
+    return { error: `Removed ${name}: they can't see any data now. But blocking their sign-in didn't work${blocked === "not_set_up" ? " (the secret key isn't set up on the host yet)" : ""}, so they can still sign in and will see "not on the team list". You can block them in Supabase → Authentication → Users.` };
+  }
+  return { ok: `Removed ${name}. They lost access immediately and can't sign in. Invite the same email to bring them back with their work profile.` };
 }
 
 // ---------------------------------------------------------------------------

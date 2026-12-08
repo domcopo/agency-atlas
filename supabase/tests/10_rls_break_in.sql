@@ -125,7 +125,10 @@ select test.expect($$update public.check_ins set mood = 'better'$$, 2, 'a manage
 select test.expect($$select * from public.check_in_edits where change = 'edited' and new_mood = 'better' and actor = '00000000-0000-0000-0000-0000000000a2'$$, 2, 'and every mood change is kept in the change record');
 select test.expect($$insert into public.check_ins (client_id, happened_on, logged_by) values ('00000000-0000-0000-0000-0000000000c1', '2026-11-01', '00000000-0000-0000-0000-0000000000a1')$$, -1, 'manager cannot log a check-in as someone else');
 select test.expect($$delete from public.check_ins$$, -1, 'manager cannot delete check-ins');
-select test.expect($$update public.team_members set role = 'owner'$$, -1, 'manager cannot promote themselves');
+-- Since 0044 the role column can be updated (by the owner only), so a manager's attempt now
+-- matches no rule and changes 0 rows instead of being refused outright. Still blocked:
+select test.expect($$update public.team_members set role = 'owner'$$, 0, 'manager cannot promote themselves (0 rows changed)');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-0000000000a2' and role = 'manager'$$, 1, 'and the manager is still a manager');
 commit;
 
 -- ---------------------------------------------------------------------------
@@ -364,7 +367,9 @@ select test.expect($$insert into public.actions (client_id, title) values ('0000
 select test.expect($$insert into public.activity (client_id, action_id, kind, summary) values ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-00000000ad01', 'action_done', 'Done: Fix tracking (test)')$$, 1, 'developer logs history for their own item');
 select test.expect($$insert into public.activity (client_id, action_id, kind, summary) values ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-00000000ad02', 'action_done', 'x')$$, -1, 'developer cannot log history for someone else''s item');
 select test.expect($$insert into public.activity (client_id, kind, summary) values ('00000000-0000-0000-0000-0000000000c1', 'owner_changed', 'x')$$, -1, 'developer cannot log unrelated history');
-select test.expect($$update public.team_members set staff_id = '00000000-0000-0000-0000-0000000000b2'$$, -1, 'developer cannot re-link their login to someone else');
+-- Since 0044 staff_id can be updated (by the owner only): 0 rows changed instead of refused. Still blocked:
+select test.expect($$update public.team_members set staff_id = '00000000-0000-0000-0000-0000000000b2'$$, 0, 'developer cannot re-link their login to someone else (0 rows changed)');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-0000000000a3' and staff_id = '00000000-0000-0000-0000-0000000000b3'$$, 1, 'and the developer is still linked to their own team-list person');
 commit;
 
 begin;
@@ -1340,7 +1345,7 @@ select test.expect($$select * from public.sales_targets where daily_target = 15$
 select test.expect($$insert into public.sales_targets (user_id, daily_target) values ('00000000-0000-0000-0000-0000000000a7', 500)$$, -2, 'absurd targets are rejected');
 select test.expect($$insert into public.sales_targets (user_id, daily_target) values ('00000000-0000-0000-0000-0000000000a7', 20)$$, 1, 'owner sets a second target');
 select test.expect($$update public.team_members set ghl_user_id = 'ghluser09' where user_id = '00000000-0000-0000-0000-0000000000a7'$$, 1, 'owner links a login to a GoHighLevel user');
-select test.expect($$update public.team_members set role = 'owner' where user_id = '00000000-0000-0000-0000-0000000000a7'$$, -1, 'roles still cannot be changed through the app');
+select test.expect($$update public.team_members set role = 'owner' where user_id = '00000000-0000-0000-0000-0000000000a7'$$, -1, 'nobody can be made owner through the app (0044 guard; roles change only on the Team page)');
 commit;
 
 begin;
@@ -3266,6 +3271,340 @@ select test.expect($$select * from public.audit_requests where sent_at is not nu
 select test.expect($$update public.audit_requests set status = 'in_progress' where id = '00000000-0000-0000-0000-00000000aa01'$$, -2, 'a sent request stays closed');
 set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal1"}';
 select test.expect('select * from public.audit_requests', 0, 'no two-factor, no requests');
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 7ck. Team page (0044, as changed by 0045): invites (owner + two-factor only, never 'owner'),
+--      the database links a login to its invite once the login is CONFIRMED (0045), the owner's team list (owner only), role changes and
+--      removals (owner only, never their own row or an owner row, never to 'owner',
+--      developers/managers need a team-list person), a guard that holds whichever update
+--      rule is used (0020's team_link_ghl_user included), and history written by the database.
+--      e0a1 = Sales 3, e0a2 = VA 2, e0a7 = a second owner (all fictional).
+-- ---------------------------------------------------------------------------
+insert into auth.users (id, email) values
+  ('00000000-0000-0000-0000-00000000e0a1', 'sales3@example.com'),
+  ('00000000-0000-0000-0000-00000000e0a2', 'va2@example.com'),
+  ('00000000-0000-0000-0000-00000000e0a7', 'owner2@example.com');
+-- e0a4: a login that already accepted (confirmed) but is not on the team.
+insert into auth.users (id, email, email_confirmed_at) values
+  ('00000000-0000-0000-0000-00000000e0a4', 'already@example.com', now());
+insert into public.team_members (user_id, display_name, role) values
+  ('00000000-0000-0000-0000-00000000e0a1', 'Sales 3 (test)', 'sales'),
+  ('00000000-0000-0000-0000-00000000e0a2', 'VA 2 (test)', 'va'),
+  ('00000000-0000-0000-0000-00000000e0a7', 'Owner 2 (test)', 'owner');
+insert into public.staff (id, name, role) values
+  ('00000000-0000-0000-0000-00000000e0b1', 'Team new dev (test)', 'seo_developer'),
+  ('00000000-0000-0000-0000-00000000e0b2', 'Team spare (test)', 'client_manager');
+insert into auth.mfa_factors (user_id, status) values
+  ('00000000-0000-0000-0000-0000000000a1', 'verified'),
+  ('00000000-0000-0000-0000-00000000e0a1', 'unverified');
+
+-- Invites and the team list: signed out gets nothing at all.
+begin;
+set local role anon;
+select test.expect('select * from public.team_invites', -1, 'signed out cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'signed out cannot add invites');
+select test.expect('select * from public.team_overview', -1, 'signed out cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, -1, 'signed out cannot change roles');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, -1, 'signed out cannot remove people');
+commit;
+
+-- Not on the team, manager, developer, sales, VA: no invites, no team list, no role changes, no removals.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a4","aal":"aal2"}';
+select test.expect('select * from public.team_invites', 0, 'someone not on the team cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'someone not on the team cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'someone not on the team cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'someone not on the team cannot change someone''s role');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a4'$$, 0, 'someone not on the team cannot change their own role');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'someone not on the team cannot remove people');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect('select * from public.team_invites', 0, 'manager cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'manager cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'manager cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'manager cannot change someone''s role');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a2'$$, 0, 'manager cannot change their own role');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'manager cannot remove people');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect('select * from public.team_invites', 0, 'developer cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'developer cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'developer cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'developer cannot change someone''s role');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a3'$$, 0, 'developer cannot change their own role');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'developer cannot remove people');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect('select * from public.team_invites', 0, 'sales cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'sales cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'sales cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'sales cannot change someone''s role');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a6'$$, 0, 'sales cannot change their own role');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'sales cannot remove people');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect('select * from public.team_invites', 0, 'VA cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'VA cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'VA cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'VA cannot change someone''s role');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a8'$$, 0, 'VA cannot change their own role');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'VA cannot remove people');
+commit;
+
+-- Owner without two-factor: nothing.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect('select * from public.team_invites', 0, 'owner without two-factor cannot read invites');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('x@example.com', 'X', 'sales')$$, -1, 'owner without two-factor cannot add invites');
+select test.expect('select * from public.team_overview', 0, 'owner without two-factor cannot read the team list');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'owner without two-factor cannot change roles');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 0, 'owner without two-factor cannot remove people');
+commit;
+
+-- Owner with two-factor: invites.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('newhire@example.com', 'New Hire (test)', 'sales')$$, 1, 'owner invites a salesperson');
+select test.expect($$select * from public.team_invites where email = 'newhire@example.com' and created_by = '00000000-0000-0000-0000-0000000000a1' and used_at is null$$, 1, 'the database stamps who invited; not linked yet');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('boss@example.com', 'Boss (test)', 'owner')$$, -2, 'nobody can be invited as owner');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('Upper@Example.com', 'X', 'sales')$$, -2, 'invite emails must be lowercase');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('not-an-email', 'X', 'sales')$$, -2, 'invite emails must look like an email');
+select test.expect($$insert into public.team_invites (email, display_name, role, created_by) values ('fake@example.com', 'X', 'sales', '00000000-0000-0000-0000-0000000000a2')$$, -1, 'nobody can fake who invited');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('newhire@example.com', 'Again (test)', 'va')$$, -3, 'one invite per email');
+select test.expect($$update public.team_invites set role = 'manager' where email = 'newhire@example.com'$$, -1, 'invites cannot be edited');
+-- An existing CONFIRMED login that isn't on the team is linked as soon as the owner invites it.
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('already@example.com', 'Already (test)', 'va')$$, 1, 'owner invites an email that already has a login');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a4' and role = 'va'$$, 1, 'that login is linked right away, with the invited role');
+-- An invite for a team-list person already linked to another login.
+select test.expect($$insert into public.team_invites (email, display_name, role, staff_id) values ('dupstaff@example.com', 'Dup (test)', 'developer', '00000000-0000-0000-0000-0000000000b3')$$, 1, 'owner invites a developer with an already-linked team-list person');
+commit;
+
+-- Supabase creates the logins when it sends the emails (as the database admin, no signed-in
+-- person). Not confirmed yet = not accepted = NOT on the team (0045).
+insert into auth.users (id, email) values
+  ('00000000-0000-0000-0000-00000000e0a3', 'newhire@example.com'),
+  ('00000000-0000-0000-0000-00000000e0a5', 'dupstaff@example.com'),
+  ('00000000-0000-0000-0000-00000000e0a6', 'nobody@example.com');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a3'$$, 0, 'an invited login that has not accepted is NOT on the team');
+select test.expect($$select * from public.team_invites where email = 'newhire@example.com' and used_at is null$$, 1, 'and its invite is still waiting');
+-- They open the invite link: Supabase confirms the email (and signs them in).
+update auth.users set email_confirmed_at = now(), last_sign_in_at = now()
+ where id in ('00000000-0000-0000-0000-00000000e0a3', '00000000-0000-0000-0000-00000000e0a5', '00000000-0000-0000-0000-00000000e0a6');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a3' and role = 'sales' and display_name = 'New Hire (test)'$$, 1, 'accepting links the login to the team with the invited role');
+select test.expect($$select * from public.team_invites where email = 'newhire@example.com' and used_by = '00000000-0000-0000-0000-00000000e0a3' and used_at is not null$$, 1, 'and the invite is marked accepted');
+select test.expect($$select * from public.activity where kind = 'team_invited' and actor = '00000000-0000-0000-0000-0000000000a1' and summary = 'New Hire (test) joined as sales'$$, 1, 'joining is written to history, credited to the owner who invited');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a5'$$, 0, 'a team-list person already linked to someone else is not linked twice');
+select test.expect($$select * from public.team_invites where email = 'dupstaff@example.com' and used_at is null$$, 1, 'and that invite stays unlinked');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a6'$$, 0, 'a login with no invite gets no access');
+select test.expect($$select * from information_schema.columns where table_schema = 'public' and table_name = 'team_overview' and column_name = 'email'$$, 0, 'the team list has no email column');
+
+-- Owner with two-factor: the team list, role changes, the guard.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.team_overview where user_id = '00000000-0000-0000-0000-0000000000a1' and two_factor_on$$, 1, 'owner sees the team list, with two-factor on for themselves');
+select test.expect($$select * from public.team_overview where user_id = '00000000-0000-0000-0000-00000000e0a1' and not two_factor_on$$, 1, 'an unconfirmed authenticator does not count as two-factor on');
+select test.expect($$select * from public.team_overview where user_id = '00000000-0000-0000-0000-0000000000a3' and staff_name = 'Dev B (test)'$$, 1, 'the team list shows each login''s team-list person');
+select test.expect($$update public.team_members set role = 'va' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 1, 'owner changes a salesperson to VA');
+select test.expect($$select * from public.activity where kind = 'team_role_changed' and actor = '00000000-0000-0000-0000-0000000000a1' and summary = 'Sales 3 (test): sales to va'$$, 1, 'the role change is written to history');
+select test.expect($$update public.team_members set role = 'developer' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, -1, 'a developer needs a team-list person');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, -1, 'a manager needs a team-list person');
+select test.expect($$update public.team_members set role = 'developer', staff_id = '00000000-0000-0000-0000-00000000e0b1' where user_id = '00000000-0000-0000-0000-00000000e0a1'$$, 1, 'owner makes them a developer with a team-list person');
+select test.expect($$update public.team_members set staff_id = '00000000-0000-0000-0000-0000000000b3' where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, -3, 'a team-list person can be linked to one login only');
+select test.expect($$update public.team_members set role = 'owner' where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, -1, 'nobody can be made owner');
+select test.expect($$update public.team_members set role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a1'$$, -1, 'the owner cannot change their own role');
+select test.expect($$update public.team_members set staff_id = '00000000-0000-0000-0000-00000000e0b2' where user_id = '00000000-0000-0000-0000-0000000000a1'$$, -1, 'the owner cannot change their own team-list person');
+select test.expect($$update public.team_members set role = 'manager', staff_id = '00000000-0000-0000-0000-00000000e0b2' where user_id = '00000000-0000-0000-0000-00000000e0a7'$$, -1, 'the owner cannot change another owner''s role');
+-- The guard holds through 0020's GoHighLevel-link rule too; linking itself still works.
+select test.expect($$update public.team_members set ghl_user_id = 'ghluserE0a2' where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, 1, 'owner still links a login to a GoHighLevel user');
+select test.expect($$update public.team_members set ghl_user_id = 'ghluserOwn1' where user_id = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'owner still links their own login to a GoHighLevel user');
+select test.expect($$update public.team_members set ghl_user_id = 'ghluserOwn1', role = 'manager' where user_id = '00000000-0000-0000-0000-0000000000a1'$$, -1, 'the GoHighLevel-link rule cannot be used to change your own role');
+select test.expect($$update public.team_members set ghl_user_id = 'ghluserE0a2', role = 'owner' where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, -1, 'the GoHighLevel-link rule cannot be used to make someone owner');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-0000000000a1' and role = 'owner'$$, 1, 'the owner is still the owner');
+select test.expect($$select * from public.team_members where role = 'owner'$$, 2, 'and there are still exactly the two test owners');
+commit;
+
+-- Before the removal: the new hire sends an idea; the owner sets them a goal and a daily target.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-00000000e0a3","aal":"aal2"}';
+select test.expect($$insert into public.ideas (kind, title, details) values ('feature', 'Idea from the new hire (test)', 'Keep this (test)')$$, 1, 'the new hire sends an idea');
+commit;
+
+-- Remove access.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$insert into public.person_goals (user_id, goal) values ('00000000-0000-0000-0000-00000000e0a3', 'New hire goal (test)')$$, 1, 'owner sets the new hire a goal');
+select test.expect($$insert into public.sales_targets (user_id, daily_target) values ('00000000-0000-0000-0000-00000000e0a3', 12)$$, 1, 'owner sets the new hire a daily target');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-0000000000a1'$$, 0, 'the owner cannot remove themselves');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a7'$$, 0, 'the owner cannot remove another owner');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a3'$$, 1, 'owner removes the new hire');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a3'$$, 0, 'they are off the team');
+select test.expect($$select * from public.team_invites where email = 'newhire@example.com'$$, 0, 'their used invite is gone, so the email can be invited again');
+select test.expect($$select * from public.activity where kind = 'team_removed' and actor = '00000000-0000-0000-0000-0000000000a1' and summary = 'Removed New Hire (test) (sales) from the team'$$, 1, 'the removal is written to history');
+select test.expect($$select * from public.ideas where created_by = '00000000-0000-0000-0000-00000000e0a3' and title = 'Idea from the new hire (test)' and status = 'new' and reviewed_at is null$$, 1, 'their idea is kept, unchanged, in the owner''s inbox');
+select test.expect($$select * from public.person_goals where user_id = '00000000-0000-0000-0000-00000000e0a3' and goal = 'New hire goal (test)'$$, 1, 'the goal set for them is kept');
+select test.expect($$select * from public.sales_targets where user_id = '00000000-0000-0000-0000-00000000e0a3'$$, 0, 'one-per-person settings (their daily target) go with them');
+select test.expect($$insert into public.person_goals (user_id, goal) values ('00000000-0000-0000-0000-00000000e0a3', 'x')$$, -2, 'no new goals for someone who is off the team');
+select test.expect($$insert into public.person_goals (user_id, goal) values ('00000000-0000-0000-0000-0000000000a4', 'x')$$, -2, 'no goals for a login that was never on the team');
+select test.expect($$select * from public.former_members where user_id = '00000000-0000-0000-0000-00000000e0a3' and email = 'newhire@example.com' and removed_by = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'the owner sees them in former members (0045)');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('newhire@example.com', 'New Hire (test)', 'va')$$, 1, 'owner invites them again');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a3' and role = 'va'$$, 1, 'their existing (accepted) login is linked again right away');
+select test.expect($$select * from public.former_members where user_id = '00000000-0000-0000-0000-00000000e0a3'$$, 0, 'and they are no longer a former member');
+select test.expect($$select * from public.activity where kind = 'team_invited' and summary = 'New Hire (test) came back as va'$$, 1, 'coming back is written to history');
+select test.expect($$select * from public.ideas where created_by = '00000000-0000-0000-0000-00000000e0a3'$$, 1, 'and their idea is theirs again');
+commit;
+
+-- The person added back still sees their own idea and goal.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-00000000e0a3","aal":"aal2"}';
+select test.expect($$select * from public.ideas where title = 'Idea from the new hire (test)'$$, 1, 'the person added back sees the idea they sent');
+select test.expect($$select * from public.person_goals where goal = 'New hire goal (test)'$$, 1, 'and the goal set for them');
+commit;
+
+-- The SQL Editor (database admin, nobody signed in) can still fix things by hand (docs/TEAM_ACCESS.md).
+select test.expect($$update public.team_members set role = 'sales' where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, 1, 'the SQL Editor can still change a role by hand');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a2'$$, 1, 'the SQL Editor can still remove someone by hand');
+
+-- ---------------------------------------------------------------------------
+-- 7cl. 0045: former members (owner + two-factor only, no writes from the app), invite status
+--      (which logins the app may delete: never a confirmed or signed-in one), cancel a waiting
+--      invite (owner only), and remove → invite again restores the same work profile.
+--      e0c1 = a developer who leaves and comes back, e0c2 = signed in without confirming,
+--      e0c3 = an invite that gets cancelled (all fictional).
+-- ---------------------------------------------------------------------------
+insert into public.staff (id, name, role) values
+  ('00000000-0000-0000-0000-00000000e0b3', 'Team returning dev (test)', 'seo_developer');
+
+begin;
+set local role anon;
+select test.expect('select * from public.former_members', -1, 'signed out cannot read former members');
+select test.expect('select * from public.team_invite_status', -1, 'signed out cannot read invite status');
+select test.expect('delete from public.team_invites', -1, 'signed out cannot cancel invites');
+commit;
+
+-- Not on the team, manager, developer, sales, VA (two-factor on), and the owner WITHOUT two-factor.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a4","aal":"aal2"}';
+select test.expect('select * from public.former_members', 0, 'someone not on the team cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'someone not on the team cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'someone not on the team cannot cancel invites');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect('select * from public.former_members', 0, 'manager cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'manager cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'manager cannot cancel invites');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect('select * from public.former_members', 0, 'developer cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'developer cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'developer cannot cancel invites');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect('select * from public.former_members', 0, 'sales cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'sales cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'sales cannot cancel invites');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect('select * from public.former_members', 0, 'VA cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'VA cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'VA cannot cancel invites');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect('select * from public.former_members', 0, 'owner without two-factor cannot read former members');
+select test.expect('select * from public.team_invite_status', 0, 'owner without two-factor cannot read invite status');
+select test.expect('delete from public.team_invites', 0, 'owner without two-factor cannot cancel invites');
+commit;
+
+-- Owner with two-factor: former members are read-only, even for the owner.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect('select * from public.former_members', 1, 'owner sees former members (VA 2, removed in the SQL Editor above)');
+select test.expect($$insert into public.former_members (user_id, display_name, role) values ('00000000-0000-0000-0000-0000000000a4', 'X', 'sales')$$, -1, 'the app cannot add former members');
+select test.expect($$update public.former_members set staff_id = null$$, -1, 'the app cannot change former members');
+select test.expect('delete from public.former_members', -1, 'the app cannot delete former members');
+select test.expect($$insert into public.team_invites (email, display_name, role, staff_id) values ('backdev@example.com', 'Back Dev (test)', 'developer', '00000000-0000-0000-0000-00000000e0b3')$$, 1, 'owner invites a developer with a work profile');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('signedin@example.com', 'Signed In (test)', 'sales')$$, 1, 'owner invites a salesperson');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('waiting@example.com', 'Waiting (test)', 'va')$$, 1, 'owner invites a VA');
+commit;
+
+-- Supabase sends the emails: logins exist, none confirmed. e0c2 somehow signed in without confirming.
+insert into auth.users (id, email) values
+  ('00000000-0000-0000-0000-00000000e0c1', 'backdev@example.com'),
+  ('00000000-0000-0000-0000-00000000e0c3', 'waiting@example.com');
+insert into auth.users (id, email, last_sign_in_at) values
+  ('00000000-0000-0000-0000-00000000e0c2', 'signedin@example.com', now());
+select test.expect($$select * from public.team_members where user_id in ('00000000-0000-0000-0000-00000000e0c1', '00000000-0000-0000-0000-00000000e0c2', '00000000-0000-0000-0000-00000000e0c3')$$, 0, 'unconfirmed logins are not team members');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.team_invite_status where email = 'backdev@example.com' and login_id = '00000000-0000-0000-0000-00000000e0c1' and not login_confirmed and not on_team and unaccepted_login$$, 1, 'a login that never accepted is the only kind marked deletable');
+select test.expect($$select * from public.team_invite_status where email = 'signedin@example.com' and login_signed_in and not unaccepted_login$$, 1, 'a login that has signed in is never marked deletable');
+select test.expect($$select * from public.team_invite_status where email = 'dupstaff@example.com' and login_confirmed and not on_team and not unaccepted_login$$, 1, 'a confirmed login is never marked deletable, even when it is not on the team');
+select test.expect($$select * from public.team_invite_status where email = 'already@example.com' and on_team and not unaccepted_login$$, 1, 'a team member''s login is never marked deletable');
+select test.expect($$select * from public.team_invite_status where unaccepted_login and (login_confirmed or login_signed_in or on_team or used_at is not null)$$, 0, 'no confirmed, signed-in, joined or member login is ever marked deletable');
+select test.expect($$delete from public.team_invites where email = 'waiting@example.com'$$, 1, 'owner cancels a waiting invite');
+select test.expect($$delete from public.team_invites where email = 'already@example.com'$$, 0, 'an accepted invite cannot be cancelled');
+select test.expect($$select * from public.team_invite_status where email = 'already@example.com'$$, 1, 'and it is still there');
+commit;
+
+-- The developer accepts.
+update auth.users set email_confirmed_at = now(), last_sign_in_at = now() where id = '00000000-0000-0000-0000-00000000e0c1';
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0c1' and role = 'developer' and staff_id = '00000000-0000-0000-0000-00000000e0b3'$$, 1, 'confirming links them with their work profile');
+
+-- Remove, then invite again with NO work profile: the database restores the same one.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0c1'$$, 1, 'owner removes the developer');
+select test.expect($$select * from public.former_members where user_id = '00000000-0000-0000-0000-00000000e0c1' and staff_id = '00000000-0000-0000-0000-00000000e0b3' and role = 'developer' and email = 'backdev@example.com'$$, 1, 'they are remembered with their work profile');
+select test.expect($$select * from public.team_invite_status where email = 'backdev@example.com'$$, 0, 'their used invite is gone');
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('backdev@example.com', 'Back Dev (test)', 'developer')$$, 1, 'owner invites them again');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0c1' and staff_id = '00000000-0000-0000-0000-00000000e0b3'$$, 1, 'they are back with the same work profile');
+select test.expect($$select * from public.activity where kind = 'team_invited' and summary = 'Back Dev (test) came back as developer (work history restored)'$$, 1, 'coming back is written to history');
+select test.expect($$select * from public.former_members where user_id = '00000000-0000-0000-0000-00000000e0c1'$$, 0, 'and they are no longer a former member');
+select test.expect($$delete from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0c1'$$, 1, 'owner removes them again');
+commit;
+
+-- Their work profile goes to someone else (SQL Editor); inviting them again adds them without it.
+update public.team_members set staff_id = '00000000-0000-0000-0000-00000000e0b3' where user_id = '00000000-0000-0000-0000-00000000e0a1';
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$insert into public.team_invites (email, display_name, role) values ('backdev@example.com', 'Back Dev (test)', 'sales')$$, 1, 'owner invites them again as sales');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0c1' and role = 'sales' and staff_id is null$$, 1, 'their former work profile is taken, so they come back without it');
+select test.expect($$select * from public.team_members where user_id = '00000000-0000-0000-0000-00000000e0a1' and staff_id = '00000000-0000-0000-0000-00000000e0b3'$$, 1, 'and the other person keeps it');
 commit;
 
 -- ---------------------------------------------------------------------------
