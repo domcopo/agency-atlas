@@ -285,11 +285,12 @@ describe("database safety (Phase 2)", () => {
   it("the app never deletes database rows, calls database functions, or uses admin APIs (except the pinned exceptions)", () => {
     // Admin APIs: ONLY admin.ts (0044), pinned in "team page (0044)" below.
     expect(findMatches([/auth\.admin/])).toEqual([`${ADMIN}: auth.admin`]);
-    // Deletes: exactly two approved exceptions, both in the actions file: the owner's
-    // "Delete forever" from Trash (0019) and the owner's "Remove" on the Team page (0044),
-    // pinned by the Trash and team page guardrails below. Nothing else deletes.
+    // Deletes: exactly three approved exceptions, all in the actions file: the owner's
+    // "Delete forever" from Trash (0019), the owner's "Remove" on the Team page (0044) and
+    // the owner's "Cancel" of a waiting invite (0045), each pinned by the Trash and team
+    // page guardrails below. Nothing else deletes.
     const deletes = contents.flatMap(({ file, text }) => [...text.matchAll(/\.delete\(\)/g)].map(() => file));
-    expect(deletes).toEqual([ACTIONS, ACTIONS]);
+    expect(deletes).toEqual([ACTIONS, ACTIONS, ACTIONS]);
     // One approved exception (owner summary, 0012): exactly one database function call,
     // in the database module, to the owner's dashboard read. Nothing else.
     const calls = contents.flatMap(({ file, text }) => [...text.matchAll(/\.rpc\(\s*([^,)]*)/g)].map((m) => `${file}: ${m[1]}`));
