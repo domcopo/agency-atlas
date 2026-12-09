@@ -81,6 +81,7 @@ import {
 import { canPreview, PREVIEW_COOKIE, PREVIEW_MINUTES, previewTarget } from "@/lib/preview";
 import { asHomeLayout, HOME_LAYOUT_COOKIE } from "@/lib/home-layouts";
 import { AGENCY_SLUG } from "@/lib/agency";
+import { noticeHref } from "@/lib/notices";
 import { isPdf, MAX_PDF_BYTES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/uploads";
 import { checkDraftDue, cleanLinks, contactDetailsIn, hoursToMinutes, personLoads } from "@/lib/work-orders";
 import { asTrashKind, deleteConfirmed, DELETE_CONFIRM } from "@/lib/trash";
@@ -1441,6 +1442,26 @@ export async function markNoticesRead() {
   const { error } = await db.from("notifications").update({ read_at: new Date().toISOString() }).is("read_at", null);
   if (error) console.warn(`Mark read refused: ${error.code}`);
   revalidatePath("/", "layout");
+}
+
+/**
+ * Open one notice (Notices page): mark only that notice read, then go where it points. The
+ * destination comes from the stored notice (noticeHref), never from the page. Already read =
+ * nothing changes, you still go there. Not yours or not found (RLS, 0017) = nothing changes
+ * and you stay on Notices.
+ */
+export async function openNotice(form: FormData) {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  const id = text(form, "noticeId", 40);
+  if (!me || !isUuid(id)) redirect("/notifications");
+  const db = await createDatabaseClient();
+  const { data } = await db.from("notifications").select("kind, action_id").eq("id", id).maybeSingle();
+  if (!data) redirect("/notifications");
+  const { error } = await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).is("read_at", null);
+  if (error) console.warn(`Open notice refused: ${error.code}`);
+  revalidatePath("/", "layout");
+  redirect(noticeHref(String(data.kind), typeof data.action_id === "string" ? data.action_id : null) ?? "/notifications");
 }
 
 // Every kind on the Notices screen (the database refuses kinds it doesn't know yet).

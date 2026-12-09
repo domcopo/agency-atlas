@@ -3706,6 +3706,39 @@ select test.expect($$select * from public.notifications where action_id = '00000
 select test.expect($$select * from public.notifications where action_id in ('00000000-0000-0000-0000-00000000f461', '00000000-0000-0000-0000-00000000f462', '00000000-0000-0000-0000-00000000f463', '00000000-0000-0000-0000-00000000f464', '00000000-0000-0000-0000-00000000f465')$$, 1, 'exactly one notice was written for this section''s work orders (the creator''s, f461)');
 
 -- ---------------------------------------------------------------------------
+-- 7cn. Open one notice (openNotice, no migration): the app marks ONE row read with
+--      update ... set read_at where id = <id> and read_at is null. Your own: exactly that row,
+--      so your unread count drops by 1. Someone else's: nothing changes. 0017's rules only.
+--      Two unread fixtures for manager 2 (46a1), fixed ids, written as the database admin.
+-- ---------------------------------------------------------------------------
+insert into public.notifications (id, user_id, kind, title) values
+  ('00000000-0000-0000-0000-0000000046e1', '00000000-0000-0000-0000-0000000046a1', 'assigned', 'Open one (test)'),
+  ('00000000-0000-0000-0000-0000000046e2', '00000000-0000-0000-0000-0000000046a1', 'assigned', 'Open two (test)');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'another manager cannot mark someone else''s single notice read');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'the owner cannot mark it read either');
+commit;
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 1, 'so it is still unread');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal2"}';
+select test.expect($$select * from public.notifications where read_at is null$$, 2, 'manager 2 has two unread notices');
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 1, 'manager 2 opens one: exactly that row is marked read');
+select test.expect($$select * from public.notifications where read_at is null$$, 1, 'their unread count drops by exactly 1');
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 1, 'the other notice stays unread');
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'opening it again changes nothing');
+select test.expect($$update public.notifications set title = 'changed (test)' where id = '00000000-0000-0000-0000-0000000046e2'$$, -1, 'only read_at can be changed, never the notice itself');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal1"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 0, 'no two-factor, no marking read');
+commit;
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 1, 'the second notice is still unread after all that');
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

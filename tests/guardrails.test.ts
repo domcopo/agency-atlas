@@ -829,6 +829,39 @@ describe("Smart add and notices: suggestions only, in-app only", () => {
     expect(findMatches([/\bresend\b|nodemailer|twilio|sendgrid|postmark|graph\.facebook\.com|api\.whatsapp|wa\.me\//i])).toEqual([]);
   });
 
+  it("opening one notice marks only that notice read (refuses while previewing), and goes where the STORED notice points", () => {
+    const o = fn("openNotice");
+    // First statement is the preview lock; then the signed-in person and a real id.
+    expect(o).toMatch(/^export async function openNotice\(form: FormData\) \{\r?\n\s+await notWhilePreviewing\(\);/);
+    expect(o).toMatch(/if \(!me \|\| !isUuid\(id\)\) redirect\("\/notifications"\);/);
+    // The only thing read from the page is the notice id.
+    expect([...o.matchAll(/text\(form, "(\w+)"/g)].map((m) => m[1])).toEqual(["noticeId"]);
+    expect(o).not.toMatch(/form\.get\(/);
+    // One row, only read_at, only if still unread (RLS limits it to your own rows).
+    expect(o.split(".update(").length - 1).toBe(1);
+    expect(o).toContain('.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).is("read_at", null);');
+    expect(o).not.toMatch(/\.insert\(|\.upsert\(|\.delete\(/);
+    // The destination comes from the stored row, not the form.
+    expect(o).toMatch(/\.from\("notifications"\)\.select\("kind, action_id"\)\.eq\("id", id\)\.maybeSingle\(\)/);
+    expect(o).toMatch(/redirect\(noticeHref\(String\(data\.kind\), typeof data\.action_id === "string" \? data\.action_id : null\) \?\? "\/notifications"\);/);
+  });
+
+  it("the app's only notice writes are markNoticesRead and openNotice, both only read_at", () => {
+    const writes = contents.flatMap(({ file, text }) => [...text.matchAll(/\.from\("notifications"\)\s*\.(update|insert|upsert|delete)\(/g)].map((m) => ({ file, at: m.index ?? 0, op: m[1] })));
+    const actionsFile = relative(ROOT, join(ROOT, "src", "app", "actions.ts"));
+    expect(writes.map((w) => `${w.file}: ${w.op}`)).toEqual([`${actionsFile}: update`, `${actionsFile}: update`]);
+    const owner = (at: number) => [...actions.slice(0, at).matchAll(/export async function (\w+)/g)].pop()?.[1];
+    expect(writes.map((w) => owner(w.at)).sort()).toEqual(["markNoticesRead", "openNotice"]);
+    expect(fn("markNoticesRead")).toMatch(/\.update\(\{ read_at: new Date\(\)\.toISOString\(\) \}\)\.is\("read_at", null\)/);
+  });
+
+  it("notice links come from one shared rule (noticeHref), used by the page and by openNotice", () => {
+    const page = readFileSync(join(ROOT, "src/app/(app)/notifications/page.tsx"), "utf8");
+    expect(page).toMatch(/const href = noticeHref\(n\.kind, n\.actionId\);/);
+    expect(page).toMatch(/<form action=\{openNotice\}>\s*<input type="hidden" name="noticeId" value=\{n\.id\} \/>/);
+    expect(page).not.toMatch(/\/work\/orders\/\$\{/);
+  });
+
   it("done notice (0046): only the database writes it, only to the work order's creator, never to the person who approved it, and every app kind is known to the database", () => {
     const sql = readFileSync(join(ROOT, "supabase/migrations/0046_work_order_done_notice.sql"), "utf8").replace(/--.*$/gm, "");
     const body = sql.slice(sql.indexOf("create function private.work_order_done_notify"), sql.indexOf("commit;"));
