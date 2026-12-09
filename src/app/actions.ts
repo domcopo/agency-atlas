@@ -1458,7 +1458,10 @@ export async function saveNoticeMutes(_prev: { error?: string; ok?: boolean } | 
   if (!error && !upd.data?.length) ({ error } = await db.from("notification_settings").insert({ muted }));
   if (error) {
     console.warn(`Mute settings refused: ${error.code}`);
-    return { error: MISSING_TABLE.has(error.code ?? "") ? "This needs one setup step first (0017 SQL)." : "Couldn't save." };
+    if (MISSING_TABLE.has(error.code ?? "")) return { error: "This needs one setup step first (0017 SQL)." };
+    // 23514 = the database doesn't know a kind yet: "work order done" arrives with 0046.
+    if (error.code === "23514" && muted.includes("work_done")) return { error: "Muting “work order done” needs one setup step first (0046 SQL)." };
+    return { error: "Couldn't save." };
   }
   revalidatePath("/notifications");
   return { ok: true };

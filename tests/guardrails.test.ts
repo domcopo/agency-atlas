@@ -828,6 +828,35 @@ describe("Smart add and notices: suggestions only, in-app only", () => {
     // No email/SMS/WhatsApp sending services or their addresses (reading a past message's channel name is fine).
     expect(findMatches([/\bresend\b|nodemailer|twilio|sendgrid|postmark|graph\.facebook\.com|api\.whatsapp|wa\.me\//i])).toEqual([]);
   });
+
+  it("done notice (0046): only the database writes it, only to the work order's creator, never to the person who approved it, and every app kind is known to the database", () => {
+    const sql = readFileSync(join(ROOT, "supabase/migrations/0046_work_order_done_notice.sql"), "utf8").replace(/--.*$/gm, "");
+    const body = sql.slice(sql.indexOf("create function private.work_order_done_notify"), sql.indexOf("commit;"));
+    expect(body).toMatch(/security definer\s+set search_path = ''/);
+    expect(body).toMatch(/where tm\.user_id = new\.created_by\s+and tm\.user_id is distinct from auth\.uid\(\)/);
+    expect(body).toMatch(/'work_done' = any \(ns\.muted\)/);
+    expect(body).toMatch(/revoke all on function private\.work_order_done_notify\(\) from public, anon, authenticated;/);
+    expect(body).toMatch(/alter function private\.work_order_done_notify\(\) owner to postgres;/);
+    expect(body).toMatch(/after update of status on public\.actions[\s\S]*when \(new\.kind = 'work_order' and new\.status = 'done' and old\.status is distinct from 'done'\)/);
+    expect(sql).not.toMatch(/create table|grant /);
+    // Drift check: every notice kind the app offers is in the database's lists (due_tomorrow is never stored).
+    const kindsCheck = sql.match(/notifications_kind_check\s+check \(kind in \(([^)]*)\)\)/)?.[1] ?? "";
+    const mutedCheck = sql.match(/notification_settings_muted_check\s+check \(muted <@ array\[([^\]]*)\]/)?.[1] ?? "";
+    const ds = readFileSync(join(ROOT, "src/lib/data-source.ts"), "utf8");
+    const appKinds = [...ds.slice(ds.indexOf("export const NOTICE_KINDS"), ds.indexOf("export const getNotices")).matchAll(/kind: "(\w+)"/g)].map((m) => m[1]);
+    expect(appKinds).toContain("work_done");
+    for (const k of appKinds) {
+      expect(mutedCheck, k).toContain(`'${k}'`);
+      if (k !== "due_tomorrow") expect(kindsCheck, k).toContain(`'${k}'`);
+    }
+  });
+
+  it("client page: the New work order form shows only for the owner and managers, and the save checks the role again on the server", () => {
+    const page = readFileSync(join(ROOT, "src/app/(app)/clients/[id]/page.tsx"), "utf8");
+    expect(page).toMatch(/const canWork = Boolean\(usesDatabase\(\) && member && isLead\(member\.role\) && c\.dbId\);/);
+    expect(page).toMatch(/\{canWork && c\.dbId && \(\s*<details id="new-work-order"/);
+    expect(fn("createWorkOrder")).toMatch(/me\.role !== "owner" && me\.role !== "manager"/);
+  });
 });
 
 describe("Smart add drafts: Confirm works once a client is picked; manual adds aren't marked as AI", () => {

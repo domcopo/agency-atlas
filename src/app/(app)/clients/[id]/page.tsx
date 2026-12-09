@@ -31,6 +31,7 @@ import { planRhythm } from "@/lib/care";
 import { ClientCareForm } from "@/components/forms/ClientCareForm";
 import { PriorityList } from "@/components/cards/ActionRow";
 import { ActionForm } from "@/components/forms/ActionForm";
+import { WorkOrderForm } from "@/components/forms/WorkOrderForm";
 import { Timeline } from "@/components/cards/Timeline";
 import { MoveToTrashButton } from "@/components/forms/TrashForms";
 import { describeTenure, formatDate, formatUsdExact } from "@/lib/format";
@@ -186,6 +187,18 @@ export default async function ClientPage({ params }: Props) {
         </section>
       )}
 
+      {/* New work order for this client: owner and managers only. The page checks the role here,
+          and createWorkOrder checks it again on the server before saving. */}
+      {canWork && c.dbId && (
+        <details id="new-work-order" className="glass mt-2.5 scroll-mt-16 rounded-3xl px-4 py-1">
+          <summary className="pressable flex min-h-11 cursor-pointer list-none items-center text-sm font-semibold text-violet">
+            + New work order
+          </summary>
+          <div className="pb-3">
+            <WorkOrderForm clients={[{ slug: c.id, name: c.name }]} staff={staff} today={today} defaults={{ slug: c.id }} />
+          </div>
+        </details>
+      )}
       {canCareEdit && isCurrent && (
         <details id="log-contact" className="glass mt-2.5 scroll-mt-16 rounded-3xl px-4 py-1">
           <summary className="pressable flex min-h-11 cursor-pointer list-none items-center text-sm font-semibold text-violet">

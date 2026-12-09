@@ -24,6 +24,7 @@ const LABEL: Record<Notice["kind"], string> = {
   va_decided: "Your request",
   audit_request: "Audit request",
   audit_ready: "Audit ready",
+  work_done: "Work order done",
 };
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
 
