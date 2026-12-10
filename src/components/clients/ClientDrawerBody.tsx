@@ -5,6 +5,7 @@
 import { Check, CircleDashed, Minus, MoveRight } from "lucide-react";
 import Link from "next/link";
 import { JourneyCard } from "@/components/cards/JourneyCard";
+import { EarlierMonths } from "@/components/clients/EarlierMonths";
 import { getAudits, getCareTouches, getClientCareInfo, getMember } from "@/lib/data-source";
 import { cn, describeTenure, formatDate } from "@/lib/format";
 import { deliverableLabel, JOURNEY_STAGES, missingIntake, type JourneyState, type JourneySteps, type Tick } from "@/lib/journey";
@@ -35,6 +36,57 @@ export async function ClientDrawerBody({ client, journey, steps, today, sample }
   const audit = me && isLead(me.role) && audits.ready ? auditForClient(client.name, audits.audits.map((a) => ({ ...a, company: a.intake?.company ?? null }))) : null;
   const started = journey?.startedOn ?? null;
   const pace = journey ? contactPace({ lastLogged: client.lastLogged, ghl: client.ghl, touches: client.dbId ? touches.byClient.get(client.dbId) : undefined, mode: journey.mode, today }) : null;
+
+  // One month (stage) of the timeline: its touches, each with done/next/upcoming.
+  const month = (stage: string, s: number) => (
+    <div key={stage} className="mt-3">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-faint">{stage}</p>
+      <ol className="mt-1 space-y-1">
+        {steps.touches
+          .map((t, i) => ({ t, tick: journey?.ticks[i] ?? "todo" }))
+          .filter(({ t }) => t.stage === s)
+          .map(({ t, tick }) => {
+            const look = TICK_LOOK[tick];
+            const on = lastOn.get(t.step);
+            const due = started ? addDays(started, t.day) : null;
+            const late = tick === "next" && due !== null && due < today;
+            return (
+              <li key={t.step} className="flex items-start gap-2.5 rounded-xl px-1 py-1" aria-current={tick === "next" ? "step" : undefined}>
+                <span className={cn("mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border text-[9px]", look.cls)} title={look.word}>
+                  <look.Icon aria-hidden className="size-3" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm">
+                    <span className="text-faint">{t.step}.</span> {t.title}
+                    <span className="sr-only"> ({look.word})</span>
+                  </span>
+                  <span className="block text-[11px] text-muted">
+                    {t.how}
+                    {t.deliverable !== "none" && <> · {deliverableLabel(t.deliverable)}</>}
+                  </span>
+                  <span className={cn("block text-[11px]", late ? "font-semibold text-rose" : tick === "done" ? "text-lime" : "text-faint")}>
+                    {tick === "done" && on
+                      ? `${t.deliverable !== "none" ? "Sent" : "Done"} ${formatDate(on)}`
+                      : tick === "skipped" && on
+                        ? `Skipped ${formatDate(on)}`
+                        : tick === "placed"
+                          ? "Before their start point (placed by start date)"
+                          : due
+                            ? `${late ? "Overdue since" : tick === "next" ? "Due" : "Planned"} ${formatDate(due)}`
+                            : `Day ${t.day}`}
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+      </ol>
+    </div>
+  );
+  // Months already behind the client (before the current stage) fold away; current and later stay open.
+  // Not started (Grow rhythm, no dates) shows the whole plan.
+  const stages = JOURNEY_STAGES.slice(0, 5).map((stage, s) => ({ stage, s }));
+  const past = started && journey ? stages.filter(({ s }) => s < journey.stage) : [];
+  const rest = stages.filter(({ s }) => !past.some((p) => p.s === s));
 
   return (
     <div className="space-y-4">
@@ -107,50 +159,8 @@ export async function ClientDrawerBody({ client, journey, steps, today, sample }
           27-touch timeline
         </h3>
         {!started && <p className="mt-1 text-xs text-muted">Not started: this client is on the ongoing Grow rhythm. The list shows the plan.</p>}
-        {JOURNEY_STAGES.slice(0, 5).map((stage, s) => (
-          <div key={stage} className="mt-3">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-faint">{stage}</p>
-            <ol className="mt-1 space-y-1">
-              {steps.touches
-                .map((t, i) => ({ t, tick: journey?.ticks[i] ?? "todo" }))
-                .filter(({ t }) => t.stage === s)
-                .map(({ t, tick }) => {
-                  const look = TICK_LOOK[tick];
-                  const on = lastOn.get(t.step);
-                  const due = started ? addDays(started, t.day) : null;
-                  const late = tick === "next" && due !== null && due < today;
-                  return (
-                    <li key={t.step} className="flex items-start gap-2.5 rounded-xl px-1 py-1" aria-current={tick === "next" ? "step" : undefined}>
-                      <span className={cn("mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border text-[9px]", look.cls)} title={look.word}>
-                        <look.Icon aria-hidden className="size-3" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-sm">
-                          <span className="text-faint">{t.step}.</span> {t.title}
-                          <span className="sr-only"> ({look.word})</span>
-                        </span>
-                        <span className="block text-[11px] text-muted">
-                          {t.how}
-                          {t.deliverable !== "none" && <> · {deliverableLabel(t.deliverable)}</>}
-                        </span>
-                        <span className={cn("block text-[11px]", late ? "font-semibold text-rose" : tick === "done" ? "text-lime" : "text-faint")}>
-                          {tick === "done" && on
-                            ? `${t.deliverable !== "none" ? "Sent" : "Done"} ${formatDate(on)}`
-                            : tick === "skipped" && on
-                              ? `Skipped ${formatDate(on)}`
-                              : tick === "placed"
-                                ? "Before their start point (placed by start date)"
-                                : due
-                                  ? `${late ? "Overdue since" : tick === "next" ? "Due" : "Planned"} ${formatDate(due)}`
-                                  : `Day ${t.day}`}
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })}
-            </ol>
-          </div>
-        ))}
+        {past.length > 0 && <EarlierMonths count={past.length}>{past.map(({ stage, s }) => month(stage, s))}</EarlierMonths>}
+        {rest.map(({ stage, s }) => month(stage, s))}
         <p className="mt-3 text-[11px] text-faint">&ldquo;Sent&rdquo; means someone marked that touch done in Atlas. Atlas never sends anything itself.</p>
       </section>
 

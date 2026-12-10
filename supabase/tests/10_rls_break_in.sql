@@ -3608,6 +3608,137 @@ select test.expect($$select * from public.team_members where user_id = '00000000
 commit;
 
 -- ---------------------------------------------------------------------------
+-- 7cm. Done notice (0046): when a work order is approved as done, the person who CREATED it
+--      gets one in-app notice. Never the person who approved it, never someone no longer on the
+--      team, never for follow-ups or issues, never when muted. Only the creator reads it and
+--      marks it read; nobody writes one by hand; two-factor as always.
+--      46a1 = Manager 2 (creator), 46a2 = Manager 3 (removed later). All fictional.
+-- ---------------------------------------------------------------------------
+insert into auth.users (id, email) values
+  ('00000000-0000-0000-0000-0000000046a1', 'manager2@example.com'),
+  ('00000000-0000-0000-0000-0000000046a2', 'manager3@example.com');
+insert into public.staff (id, name, role) values
+  ('00000000-0000-0000-0000-0000000046b1', 'Done notice manager 2 (test)', 'client_manager'),
+  ('00000000-0000-0000-0000-0000000046b2', 'Done notice manager 3 (test)', 'client_manager');
+insert into public.team_members (user_id, display_name, role, staff_id) values
+  ('00000000-0000-0000-0000-0000000046a1', 'Manager 2 (test)', 'manager', '00000000-0000-0000-0000-0000000046b1'),
+  ('00000000-0000-0000-0000-0000000046a2', 'Manager 3 (test)', 'manager', '00000000-0000-0000-0000-0000000046b2');
+insert into public.clients (id, slug, name, start_date, status) values
+  ('00000000-0000-0000-0000-0000000046c1', 'done-notice', 'Done Notice Co (fictional)', '2026-06-01', 'active');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal2"}';
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-00000000f461', '00000000-0000-0000-0000-0000000046c1', 'work_order', 'Homepage refresh (test)')$$, 1, 'manager 2 creates a work order');
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-00000000f462', '00000000-0000-0000-0000-0000000046c1', 'work_order', 'Own approval (test)')$$, 1, 'manager 2 creates a second work order');
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-00000000f463', '00000000-0000-0000-0000-0000000046c1', 'follow_up', 'Call back (test)')$$, 1, 'manager 2 adds a follow-up');
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-00000000f464', '00000000-0000-0000-0000-0000000046c1', 'work_order', 'Muted one (test)')$$, 1, 'manager 2 creates a third work order');
+select test.expect($$select * from public.actions where id = '00000000-0000-0000-0000-00000000f461' and created_by = '00000000-0000-0000-0000-0000000046a1'$$, 1, 'the database records manager 2 as the creator');
+select test.expect($$update public.actions set created_by = '00000000-0000-0000-0000-0000000000a2' where id = '00000000-0000-0000-0000-00000000f461'$$, -1, 'nobody can change who created a work order (so the notice can''t be redirected)');
+select test.expect($$insert into public.notifications (user_id, kind, action_id, title) values ('00000000-0000-0000-0000-0000000046a1', 'work_done', '00000000-0000-0000-0000-00000000f461', 'Done: x')$$, -1, 'nobody can write a done notice by hand');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a2","aal":"aal2"}';
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-00000000f465', '00000000-0000-0000-0000-0000000046c1', 'work_order', 'Leaver''s order (test)')$$, 1, 'manager 3 creates a work order');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.actions set status = 'review' where id = '00000000-0000-0000-0000-00000000f461'$$, 1, 'it is sent for review');
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f461'$$, 1, 'the owner approves it as done');
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f463'$$, 1, 'the owner marks the follow-up done');
+select test.expect($$select * from public.notifications where action_id in ('00000000-0000-0000-0000-00000000f461', '00000000-0000-0000-0000-00000000f462', '00000000-0000-0000-0000-00000000f463', '00000000-0000-0000-0000-00000000f464', '00000000-0000-0000-0000-00000000f465')$$, 0, 'the owner (who approved) gets no notice for this section''s work orders');
+select test.expect($$select * from public.notifications where user_id = '00000000-0000-0000-0000-0000000046a1'$$, 0, 'the owner cannot read the creator''s notices');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal2"}';
+select test.expect($$select * from public.notifications where kind = 'work_done' and action_id = '00000000-0000-0000-0000-00000000f461' and title = 'Done: Homepage refresh (test)' and actor = '00000000-0000-0000-0000-0000000000a1' and read_at is null$$, 1, 'the creator gets one unread done notice, from the owner');
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-00000000f463'$$, 0, 'a follow-up marked done sends no done notice');
+select test.expect($$select * from public.notifications where read_at is null$$, 1, 'the creator''s unread count is exactly that one notice');
+select test.expect($$update public.notifications set read_at = now() where read_at is null$$, 1, 'the creator marks it read');
+select test.expect($$select * from public.notifications where read_at is null$$, 0, 'and their unread count drops back to 0');
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f462'$$, 1, 'manager 2 approves their own work order');
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-00000000f462'$$, 0, 'no notice for approving your own work order');
+select test.expect($$insert into public.notification_settings (muted) values ('{work_done}')$$, 1, 'manager 2 mutes done notices');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f464'$$, 1, 'the owner approves the third one');
+commit;
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-00000000f464'$$, 0, 'a muted creator gets no done notice');
+
+-- Saving a work order that is already done (status done again) is not a change: no new notice.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f461'$$, 1, 'the owner saves the done work order as done again');
+commit;
+select test.expect($$select * from public.notifications where kind = 'work_done' and action_id = '00000000-0000-0000-0000-00000000f461'$$, 1, 'saving it as done again sends no new notice (still just the first one)');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+-- Scoped to the creator: this manager has a done notice of their OWN from 7n (f002, which they created and the owner marked done).
+select test.expect($$select * from public.notifications where user_id = '00000000-0000-0000-0000-0000000046a1'$$, 0, 'another manager cannot read the creator''s done notice');
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-00000000f461'$$, 0, 'another manager cannot read the done notice for the creator''s work order');
+select test.expect($$update public.notifications set read_at = null where user_id = '00000000-0000-0000-0000-0000000046a1'$$, 0, 'another manager cannot mark it unread');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect($$select * from public.notifications where user_id = '00000000-0000-0000-0000-0000000046a1'$$, 0, 'a developer cannot read it');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal1"}';
+select test.expect($$select * from public.notifications where user_id = '00000000-0000-0000-0000-0000000046a1'$$, 0, 'no two-factor, not even the creator reads their done notice');
+commit;
+
+-- Manager 3 is removed (the SQL way); their work order is approved later: nobody is notified.
+delete from public.team_members where user_id = '00000000-0000-0000-0000-0000000046a2';
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-00000000f465'$$, 1, 'the owner approves the removed manager''s work order');
+commit;
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-00000000f465'$$, 0, 'someone no longer on the team gets no done notice');
+select test.expect($$select * from public.notifications where action_id in ('00000000-0000-0000-0000-00000000f461', '00000000-0000-0000-0000-00000000f462', '00000000-0000-0000-0000-00000000f463', '00000000-0000-0000-0000-00000000f464', '00000000-0000-0000-0000-00000000f465')$$, 1, 'exactly one notice was written for this section''s work orders (the creator''s, f461)');
+
+-- ---------------------------------------------------------------------------
+-- 7cn. Open one notice (openNotice, no migration): the app marks ONE row read with
+--      update ... set read_at where id = <id> and read_at is null. Your own: exactly that row,
+--      so your unread count drops by 1. Someone else's: nothing changes. 0017's rules only.
+--      Two unread fixtures for manager 2 (46a1), fixed ids, written as the database admin.
+-- ---------------------------------------------------------------------------
+insert into public.notifications (id, user_id, kind, title) values
+  ('00000000-0000-0000-0000-0000000046e1', '00000000-0000-0000-0000-0000000046a1', 'assigned', 'Open one (test)'),
+  ('00000000-0000-0000-0000-0000000046e2', '00000000-0000-0000-0000-0000000046a1', 'assigned', 'Open two (test)');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'another manager cannot mark someone else''s single notice read');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'the owner cannot mark it read either');
+commit;
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 1, 'so it is still unread');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal2"}';
+select test.expect($$select * from public.notifications where read_at is null$$, 2, 'manager 2 has two unread notices');
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 1, 'manager 2 opens one: exactly that row is marked read');
+select test.expect($$select * from public.notifications where read_at is null$$, 1, 'their unread count drops by exactly 1');
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 1, 'the other notice stays unread');
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e1' and read_at is null$$, 0, 'opening it again changes nothing');
+select test.expect($$update public.notifications set title = 'changed (test)' where id = '00000000-0000-0000-0000-0000000046e2'$$, -1, 'only read_at can be changed, never the notice itself');
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000046a1","aal":"aal1"}';
+select test.expect($$update public.notifications set read_at = now() where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 0, 'no two-factor, no marking read');
+commit;
+select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 1, 'the second notice is still unread after all that');
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

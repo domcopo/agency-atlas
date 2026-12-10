@@ -3,11 +3,12 @@
 import { Bell } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { markNoticesRead } from "@/app/actions";
+import { markNoticesRead, openNotice } from "@/app/actions";
 import { NoticeMutesForm } from "@/components/forms/NoticeMutesForm";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
 import { getMember, getNotices, NOTICE_KINDS, type Notice } from "@/lib/data-source";
 import { cn } from "@/lib/format";
+import { noticeHref } from "@/lib/notices";
 
 export const metadata: Metadata = { title: "Notices" };
 
@@ -24,6 +25,7 @@ const LABEL: Record<Notice["kind"], string> = {
   va_decided: "Your request",
   audit_request: "Audit request",
   audit_ready: "Audit ready",
+  work_done: "Work order done",
 };
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
 
@@ -63,15 +65,23 @@ export default async function NotificationsPage() {
                 </span>
               </span>
             );
-            // A work order reassigned away can't be opened any more, so it isn't a link.
+            // Where it points (noticeHref; a work order reassigned away isn't a link).
+            const href = noticeHref(n.kind, n.actionId);
+            // An unread stored notice opens through openNotice: it marks only that one read,
+            // then goes where the STORED notice points (the server looks it up by id).
+            // "Due tomorrow" lines aren't stored or counted, and read ones need no change: plain links.
             return (
               <li key={n.id}>
-                {n.kind === "audit_request" || n.kind === "audit_ready" ? (
-                  <Link href="/audits/requests" className="pressable block px-4 py-3">
-                    {body}
-                  </Link>
-                ) : n.actionId && n.kind !== "unassigned" ? (
-                  <Link href={`/work/orders/${n.actionId}`} className="pressable block px-4 py-3">
+                {!n.read && n.kind !== "due_tomorrow" ? (
+                  <form action={openNotice}>
+                    <input type="hidden" name="noticeId" value={n.id} />
+                    <button type="submit" className="pressable block w-full px-4 py-3 text-left">
+                      {body}
+                      {!href && <span className="sr-only"> Mark as read</span>}
+                    </button>
+                  </form>
+                ) : href ? (
+                  <Link href={href} className="pressable block px-4 py-3">
                     {body}
                   </Link>
                 ) : (

@@ -81,6 +81,7 @@ import {
 import { canPreview, PREVIEW_COOKIE, PREVIEW_MINUTES, previewTarget } from "@/lib/preview";
 import { asHomeLayout, HOME_LAYOUT_COOKIE } from "@/lib/home-layouts";
 import { AGENCY_SLUG } from "@/lib/agency";
+import { noticeHref } from "@/lib/notices";
 import { isPdf, MAX_PDF_BYTES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/uploads";
 import { checkDraftDue, cleanLinks, contactDetailsIn, hoursToMinutes, personLoads } from "@/lib/work-orders";
 import { asTrashKind, deleteConfirmed, DELETE_CONFIRM } from "@/lib/trash";
@@ -1443,6 +1444,26 @@ export async function markNoticesRead() {
   revalidatePath("/", "layout");
 }
 
+/**
+ * Open one notice (Notices page): mark only that notice read, then go where it points. The
+ * destination comes from the stored notice (noticeHref), never from the page. Already read =
+ * nothing changes, you still go there. Not yours or not found (RLS, 0017) = nothing changes
+ * and you stay on Notices.
+ */
+export async function openNotice(form: FormData) {
+  await notWhilePreviewing();
+  const me = await getCurrentMember();
+  const id = text(form, "noticeId", 40);
+  if (!me || !isUuid(id)) redirect("/notifications");
+  const db = await createDatabaseClient();
+  const { data } = await db.from("notifications").select("kind, action_id").eq("id", id).maybeSingle();
+  if (!data) redirect("/notifications");
+  const { error } = await db.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).is("read_at", null);
+  if (error) console.warn(`Open notice refused: ${error.code}`);
+  revalidatePath("/", "layout");
+  redirect(noticeHref(String(data.kind), typeof data.action_id === "string" ? data.action_id : null) ?? "/notifications");
+}
+
 // Every kind on the Notices screen (the database refuses kinds it doesn't know yet).
 const NOTICE_KIND_SET = new Set<string>(NOTICE_KINDS.map((k) => k.kind));
 
@@ -1458,7 +1479,10 @@ export async function saveNoticeMutes(_prev: { error?: string; ok?: boolean } | 
   if (!error && !upd.data?.length) ({ error } = await db.from("notification_settings").insert({ muted }));
   if (error) {
     console.warn(`Mute settings refused: ${error.code}`);
-    return { error: MISSING_TABLE.has(error.code ?? "") ? "This needs one setup step first (0017 SQL)." : "Couldn't save." };
+    if (MISSING_TABLE.has(error.code ?? "")) return { error: "This needs one setup step first (0017 SQL)." };
+    // 23514 = the database doesn't know a kind yet: "work order done" arrives with 0046.
+    if (error.code === "23514" && muted.includes("work_done")) return { error: "Muting “work order done” needs one setup step first (0046 SQL)." };
+    return { error: "Couldn't save." };
   }
   revalidatePath("/notifications");
   return { ok: true };

@@ -1327,7 +1327,7 @@ export const getSuggestionDismissals = cache(async (): Promise<{ ready: boolean;
 /** In-app notices (0017). Written only by the database; each person reads only their own. */
 export interface Notice {
   id: string;
-  kind: "assigned" | "unassigned" | "due_changed" | "comment" | "reassign_request" | "due_tomorrow" | "client_lost" | "needs_owner" | "va_request" | "va_decided" | "audit_request" | "audit_ready";
+  kind: "assigned" | "unassigned" | "due_changed" | "comment" | "reassign_request" | "due_tomorrow" | "client_lost" | "needs_owner" | "va_request" | "va_decided" | "audit_request" | "audit_ready" | "work_done";
   title: string;
   actionId: string | null;
   at: string;
@@ -1346,6 +1346,7 @@ export const NOTICE_KINDS: { kind: Notice["kind"]; label: string; who: "develope
   { kind: "va_decided", label: "My request was approved or turned down (0033)", who: "everyone" },
   { kind: "audit_request", label: "An audit request is mine to run, or needs someone (0043)", who: "everyone" },
   { kind: "audit_ready", label: "An audit I asked for is ready (0043)", who: "everyone" },
+  { kind: "work_done", label: "A work order I created is approved as done (0046)", who: "everyone" },
 ];
 
 /**
