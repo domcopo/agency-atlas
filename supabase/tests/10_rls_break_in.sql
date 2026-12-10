@@ -3739,6 +3739,71 @@ commit;
 select test.expect($$select * from public.notifications where id = '00000000-0000-0000-0000-0000000046e2' and read_at is null$$, 1, 'the second notice is still unread after all that');
 
 -- ---------------------------------------------------------------------------
+-- 7co. Review fixes (0047), all fictional:
+--      (1) Delete forever works for a client that had a Work suggestion dismissed;
+--      (2) a VA reads a client's timeline lines about follow-ups and issues, never work orders;
+--      (3) a work order creator moved to sales gets no done notice.
+--      47a1 = a manager later moved to sales. 0000a8 = VA (test), 0000a1 = owner.
+-- ---------------------------------------------------------------------------
+insert into public.clients (id, slug, name, start_date, status) values
+  ('00000000-0000-0000-0000-0000000047c1', 'dismissed-then-deleted', 'Dismissed Then Deleted (fictional)', '2026-06-01', 'active'),
+  ('00000000-0000-0000-0000-0000000047c2', 'va-timeline', 'VA Timeline Co (fictional)', '2026-06-01', 'active');
+insert into public.work_suggestion_dismissals (client_id, rule, reason) values
+  ('00000000-0000-0000-0000-0000000047c1', 'routine', 'No work in 30 days (test)');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.clients set trashed_at = now() where id = '00000000-0000-0000-0000-0000000047c1'$$, 1, 'owner moves that client to Trash');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$delete from public.clients where id = '00000000-0000-0000-0000-0000000047c1'$$, 1, 'owner deletes forever a trashed client that had a dismissed suggestion');
+commit;
+select test.expect($$select * from public.work_suggestion_dismissals where client_id = '00000000-0000-0000-0000-0000000047c1'$$, 0, 'its dismissals went with it');
+
+insert into public.actions (id, client_id, kind, title, created_by) values
+  ('00000000-0000-0000-0000-0000000047f1', '00000000-0000-0000-0000-0000000047c2', 'work_order', 'Secret redesign (test)', '00000000-0000-0000-0000-0000000000a1'),
+  ('00000000-0000-0000-0000-0000000047f2', '00000000-0000-0000-0000-0000000047c2', 'follow_up', 'Call them back (test)', '00000000-0000-0000-0000-0000000000a1');
+insert into public.activity (client_id, action_id, kind, summary, actor) values
+  ('00000000-0000-0000-0000-0000000047c2', '00000000-0000-0000-0000-0000000047f1', 'action_created', 'Work order added: Secret redesign (test)', '00000000-0000-0000-0000-0000000000a1'),
+  ('00000000-0000-0000-0000-0000000047c2', '00000000-0000-0000-0000-0000000047f2', 'action_created', 'Next action added: Call them back (test)', '00000000-0000-0000-0000-0000000000a1'),
+  ('00000000-0000-0000-0000-0000000047c2', null, 'owner_changed', 'Client manager changed (test)', '00000000-0000-0000-0000-0000000000a1');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect($$select * from public.activity where client_id = '00000000-0000-0000-0000-0000000047c2'$$, 2, 'a VA reads the follow-up line and the plain client line');
+select test.expect($$select * from public.activity where action_id = '00000000-0000-0000-0000-0000000047f1'$$, 0, 'a VA cannot read the work order line on the timeline');
+select test.expect($$select * from public.activity where summary like '%Secret redesign%'$$, 0, 'so the work order title stays hidden from VAs');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.activity where client_id = '00000000-0000-0000-0000-0000000047c2'$$, 3, 'the owner still reads every line');
+commit;
+
+insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000047a1', 'moved-to-sales@example.com');
+insert into public.staff (id, name, role) values ('00000000-0000-0000-0000-0000000047b1', 'Moved manager (test)', 'client_manager');
+insert into public.team_members (user_id, display_name, role, staff_id) values
+  ('00000000-0000-0000-0000-0000000047a1', 'Moved manager (test)', 'manager', '00000000-0000-0000-0000-0000000047b1');
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000047a1","aal":"aal2"}';
+select test.expect($$insert into public.actions (id, client_id, kind, title) values ('00000000-0000-0000-0000-0000000047f3', '00000000-0000-0000-0000-0000000047c2', 'work_order', 'Made before the move (test)')$$, 1, 'a manager creates a work order');
+commit;
+update public.team_members set role = 'sales' where user_id = '00000000-0000-0000-0000-0000000047a1';
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.actions set status = 'done' where id = '00000000-0000-0000-0000-0000000047f3'$$, 1, 'the owner approves it after the creator moved to sales');
+commit;
+select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-0000000047f3'$$, 0, 'a creator moved to sales gets no done notice');
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

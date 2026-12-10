@@ -30,7 +30,18 @@ export function codebookFor(clients: { id: string; name: string }[]): Codebook {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Replaces every full client name in free text (notes) with its code. */
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const PHONE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
+
+/** Emails and phone numbers in free text are blanked before anything is sent to the AI. */
+export function scrubContacts(text: string): string {
+  return text.replace(EMAIL, "[email removed]").replace(PHONE, "[phone removed]");
+}
+
+/**
+ * Free text (notes, titles) on its way to the AI: every full client name becomes its code, and
+ * emails and phone numbers are blanked. Every AI feature sends free text through this.
+ */
 export function redact(text: string, book: Codebook): string {
   let out = text;
   for (const { name, code } of book.names) {
@@ -38,7 +49,7 @@ export function redact(text: string, book: Codebook): string {
     // Not inside a longer word on either side (works even when a name ends in ")" or ".").
     out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escape(name)}(?![A-Za-z0-9])`, "gi"), `[${code}]`);
   }
-  return out;
+  return scrubContacts(out);
 }
 
 /** Turns "[C3]" back into the client's name for display. Unknown codes become a neutral label. */

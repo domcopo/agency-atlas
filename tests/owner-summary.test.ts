@@ -72,13 +72,26 @@ describe("GET /api/owner-summary", () => {
     expect((await call({ authorization: `Bearer ${KEY}` })).status).toBe(503);
   });
 
-  it("has a simple rate limit, even for wrong keys", async () => {
+  it("has a simple rate limit for wrong keys, which can't lock out the right key", async () => {
     const { MAX_PER_WINDOW } = await import("@/lib/owner-summary-access");
-    for (let i = 0; i < MAX_PER_WINDOW; i++) expect((await call({ authorization: "Bearer wrong-key-0123456789abcdef0123456789abcdef" })).status).toBe(401);
+    const wrong = { authorization: "Bearer wrong-key-0123456789abcdef0123456789abcdef" };
+    for (let i = 0; i < MAX_PER_WINDOW; i++) expect((await call(wrong)).status).toBe(401);
+    const blocked = await call(wrong);
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("retry-after")).toBe("600");
+    expect(readOwnerSummary).not.toHaveBeenCalled();
+    // The owner's key still works after a flood of wrong ones.
+    readOwnerSummary.mockResolvedValueOnce({ status: "ok", content: { schema: "owner-summary/v1", metrics: [] }, publishedAt: "2026-11-09T03:00:00Z" });
+    expect((await call({ authorization: `Bearer ${KEY}` })).status).toBe(200);
+  });
+
+  it("limits the right key too (its own counter)", async () => {
+    const { MAX_PER_WINDOW } = await import("@/lib/owner-summary-access");
+    readOwnerSummary.mockResolvedValue({ status: "ok", content: { schema: "owner-summary/v1", metrics: [] }, publishedAt: "2026-11-09T03:00:00Z" });
+    for (let i = 0; i < MAX_PER_WINDOW; i++) expect((await call({ authorization: `Bearer ${KEY}` })).status).toBe(200);
     const r = await call({ authorization: `Bearer ${KEY}` });
     expect(r.status).toBe(429);
-    expect(r.headers.get("retry-after")).toBe("600");
-    expect(readOwnerSummary).not.toHaveBeenCalled();
+    expect(readOwnerSummary).toHaveBeenCalledTimes(MAX_PER_WINDOW);
   });
 });
 

@@ -125,9 +125,9 @@ function text(form: FormData, key: string, max: number): string {
   return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 }
 
+/** Today in New York (the host runs on UTC; its own date turns over at 7-8 PM Eastern). */
 function localToday(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return nyDate(new Date());
 }
 
 /** A real calendar date, not in the future, not before 2020. */
