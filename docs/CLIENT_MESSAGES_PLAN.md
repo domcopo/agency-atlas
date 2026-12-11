@@ -1,6 +1,6 @@
 # Plan: Atlas reads our own messages and calls with our clients
 
-Status: **M1 approved 2026-12-10 and built on branch `docs/client-messages-plan` (not merged, not deployed). Migration `0048` written, not run. M2 and M3 still need approval (CLAUDE.md rule 8).** Not yet checked against a live GoHighLevel account: confirm on the first real run that texts arrive in `body` and email subjects in `meta.email.subject` (some email bodies may need a separate endpoint and will show as subject only).
+Status: **M1 approved 2026-12-10 and built on branch `docs/client-messages-plan` (not merged, not deployed). Migration `0048` run on live 2026-12-10. M2 and M3 still need approval (CLAUDE.md rule 8).** Not yet checked against a live GoHighLevel account: confirm on the first real run that texts arrive in `body` and email subjects in `meta.email.subject` (some email bodies may need a separate endpoint and will show as subject only).
 Migration number: proposed `0048` (next free today). Confirm with the owner before claiming it.
 
 Not legal advice. Items marked "flagged for review" need a human decision.
