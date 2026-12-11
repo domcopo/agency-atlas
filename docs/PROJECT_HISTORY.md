@@ -74,3 +74,14 @@ Today's goal card back beside Client health; "Needs a touch" renamed **Communica
 - **Removed unused code:** `GhlPipelineCard`, `BRIEFING_SCHEMA`/`BRIEFING_TASK`, `HealthRing`, `DataModeBadge`, `CARD_GRID_2`, `guidePartLabel`, `sectionLabel`.
 - Kept on purpose: "Draft work orders with AI" (Work suggestions, drafts from data) alongside Smart add (drafts from what you type, say or show). The hourly lead refresh already runs in the background.
 - No database changes.
+
+## Client message summaries, M1 (2026-12-10, branch `docs/client-messages-plan`)
+
+Approved by the owner 2026-12-10 (`docs/CLIENT_MESSAGES_PLAN.md`). Scope: the agency's OWN clients only, never a client's leads/prospects and never our sales prospects.
+- GHL: `readClientMessageText(contact: ConfirmedClientContact)` in the marked `CLIENT MESSAGE TEXT (0048)` block of `src/lib/ghl/client.ts`, same allowlisted GETs (`/conversations/search`, `/conversations/{id}/messages`). `confirmedClientContact()` is the only way to make the branded contact: exactly one `ghl_contact_links` row with status `confirmed` for that client. Reads `body` + `meta.email.subject` only; 30 days, 60 messages, 600 chars each; calls show as "(call, N min)"; HTML stripped.
+- AI: `MESSAGE_INSIGHTS_TASK`/`_SCHEMA` (feature `message_insights`, bot "Message Summaries"). `src/lib/ai/message-snapshot.ts` codes client and team names, turns the contact's name into `[contact]`, scrubs emails/phones, caps at 12,000 characters. `src/lib/message-insights.ts` checks the answer (mood allow-list, 300-char lines, 5 items) and restores names; the same checks run again on save.
+- Actions: `readClientMessages` (aiPreflight = owner/manager, budget; saves nothing, returns only the summary) and `saveMessageSummary` (owner/manager; "needs 0048" fallback). Both at the end of `actions.ts`.
+- `0048`: `client_message_summaries` (summary lines only, no message text column; emails/phones refused by `private.summary_line_ok`; insert trigger stamps `created_by`/`created_at`, so a forged `created_by` is replaced by the real saver; no update/delete; owner + manager read; aal2; cascades on Delete forever) and `message_insights` in `ai_usage_feature_check`. Break-in tests: section 7cp.
+- Screen: client page "Recent messages" card (owner/manager, current clients, needs a confirmed contact): Read recent messages, Save summary, Copy next move, Make a work order, Saved summaries.
+- Guardrails: the old "never reads message text" test was narrowed to "only inside the marked block, never phones/addresses/senders", plus pins that only a confirmed contact can be read and that the read action never logs, saves or returns the messages. Unit tests: `tests/client-messages.test.ts`.
+

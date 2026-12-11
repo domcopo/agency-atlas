@@ -17,6 +17,7 @@ export const AI_BOTS = {
   care_draft: { bot: "Message Drafts", action: "drafted a client message" },
   ask_toad: { bot: "BizToad", action: "answered a team question" },
   audit_words: { bot: "Audit Writer", action: "wrote an audit's notes" },
+  message_insights: { bot: "Message Summaries", action: "summarized a client's messages" },
 } as const;
 
 export type AiFeature = keyof typeof AI_BOTS;

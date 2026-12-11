@@ -3804,6 +3804,116 @@ commit;
 select test.expect($$select * from public.notifications where action_id = '00000000-0000-0000-0000-0000000047f3'$$, 0, 'a creator moved to sales gets no done notice');
 
 -- ---------------------------------------------------------------------------
+-- 7cp. Client message summaries (0048), all fictional: owner + managers read and save
+--      summaries; developers, sales, VAs, strangers and signed-out visitors get nothing;
+--      nobody edits or deletes one; no emails or phone numbers; there is no column for
+--      message text; Delete forever takes a client's summaries with it.
+--      48c1 = a fictional client. 0000a1 owner, a2 manager, a3 developer, a6 sales, a8 VA, a4 stranger.
+-- ---------------------------------------------------------------------------
+insert into public.clients (id, slug, name, start_date, status) values
+  ('00000000-0000-0000-0000-0000000048c1', 'message-summary-co', 'Message Summary Co (fictional)', '2026-06-01', 'active');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$insert into public.client_message_summaries (id, client_id, period_start, period_end, message_count, channels, mood, headline, open_asks, our_promises, waiting_questions, next_move)
+  values ('00000000-0000-0000-0000-0000000048e1', '00000000-0000-0000-0000-0000000048c1', current_date - 30, current_date, 12, '{text,email}', 'worried', 'Asked twice about the new page (test)', '{"New service page (test)"}', '{"Page by Friday (test)"}', '{}', 'Call with an update (test)')$$, 1, 'a manager saves a summary');
+select test.expect($$select * from public.client_message_summaries where created_by = '00000000-0000-0000-0000-0000000000a2'$$, 1, 'the database records who saved it');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, created_by)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'x', 'y', '00000000-0000-0000-0000-0000000000a1')$$, 1, 'a summary claiming to be someone else''s still saves');
+select test.expect($$select * from public.client_message_summaries where created_by = '00000000-0000-0000-0000-0000000000a1'$$, 0, 'but the database records the real saver, never the name given');
+select test.expect($$select * from public.client_message_summaries where created_by = '00000000-0000-0000-0000-0000000000a2'$$, 2, 'both summaries are in the manager''s name');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'Email them at pat@example.com', 'y')$$, -2, 'no email addresses in a summary');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'Call 330-555-0142')$$, -2, 'no phone numbers in a summary');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, open_asks)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'ok', '{"Reach me at 330.555.0142"}')$$, -2, 'no phone numbers in a list line');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, open_asks)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'ok', '{a,b,c,d,e,f}')$$, -2, 'at most 5 lines per list');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', repeat('x', 301), 'ok')$$, -2, 'lines are short (300 characters max)');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'furious', 'ok', 'ok')$$, -2, 'mood is one of the allowed words');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{fax}', 'happy', 'ok', 'ok')$$, -2, 'channels are from the known list');
+select test.expect($$update public.client_message_summaries set headline = 'rewritten'$$, -1, 'nobody edits a saved summary');
+select test.expect($$delete from public.client_message_summaries$$, -1, 'nobody deletes a summary from the app');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.client_message_summaries where client_id = '00000000-0000-0000-0000-0000000048c1'$$, 2, 'the owner reads summaries');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect($$select * from public.client_message_summaries$$, 0, 'the owner without two-factor reads nothing');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect($$select * from public.client_message_summaries$$, 0, 'a developer reads no summaries');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'ok')$$, -1, 'a developer cannot save one');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$select * from public.client_message_summaries$$, 0, 'sales reads no summaries');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'ok')$$, -1, 'sales cannot save one');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect($$select * from public.client_message_summaries$$, 0, 'a VA reads no summaries');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000048c1', current_date - 1, current_date, 1, '{text}', 'happy', 'ok', 'ok')$$, -1, 'a VA cannot save one');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a4","aal":"aal2"}';
+select test.expect($$select * from public.client_message_summaries$$, 0, 'someone not on the team reads nothing');
+commit;
+
+begin;
+set local role anon;
+select test.expect($$select * from public.client_message_summaries$$, -1, 'signed-out visitors are refused');
+commit;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'client_message_summaries'
+      and column_name ~* '(body|text|message|transcript|phone|email)' and column_name <> 'message_count'
+  ) then
+    raise exception 'FAILED: client_message_summaries has a column that could hold message text or contact details';
+  end if;
+  raise notice 'ok: no column for message text or contact details';
+end;
+$$;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.clients set trashed_at = now() where id = '00000000-0000-0000-0000-0000000048c1'$$, 1, 'owner moves the client to Trash');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$delete from public.clients where id = '00000000-0000-0000-0000-0000000048c1'$$, 1, 'owner deletes the client forever');
+commit;
+select test.expect($$select * from public.client_message_summaries where client_id = '00000000-0000-0000-0000-0000000048c1'$$, 0, 'its summaries went with it');
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

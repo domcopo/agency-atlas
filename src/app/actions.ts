@@ -11,7 +11,9 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { askAi, CARE_DRAFT_SCHEMA, CARE_DRAFT_TASK, CARE_MOVES_SCHEMA, CARE_MOVES_TASK, isAiConfigured, textRequestWorstCase, TOAD_DRAFT_SCHEMA, TOAD_DRAFT_TASK, TOAD_SCHEMA, TOAD_TASK, OPS_BRIEFING_SCHEMA, OPS_BRIEFING_TASK, PROFILE_SCHEMA, PROFILE_TASK, WORK_ORDERS_SCHEMA, WORK_ORDERS_TASK, WORK_PROMPT_SCHEMA, WORK_PROMPT_TASK, QUICK_ADD_SCHEMA, QUICK_ADD_TASK, type AiResult } from "@/lib/ai/client";
+import { messageSnapshot } from "@/lib/ai/message-snapshot";
+import { insightsFromForm, parseMessageInsights, type MessageInsights } from "@/lib/message-insights";
+import { askAi, MESSAGE_INSIGHTS_SCHEMA, MESSAGE_INSIGHTS_TASK, CARE_DRAFT_SCHEMA, CARE_DRAFT_TASK, CARE_MOVES_SCHEMA, CARE_MOVES_TASK, isAiConfigured, textRequestWorstCase, TOAD_DRAFT_SCHEMA, TOAD_DRAFT_TASK, TOAD_SCHEMA, TOAD_TASK, OPS_BRIEFING_SCHEMA, OPS_BRIEFING_TASK, PROFILE_SCHEMA, PROFILE_TASK, WORK_ORDERS_SCHEMA, WORK_ORDERS_TASK, WORK_PROMPT_SCHEMA, WORK_PROMPT_TASK, QUICK_ADD_SCHEMA, QUICK_ADD_TASK, type AiResult } from "@/lib/ai/client";
 import { buildDeveloperToadFacts, buildNameBook, buildSalesToadFacts, buildToadFacts, cleanHistory, cleanQuestion, pipelineCounts, restoreToadAnswer, TOAD_LIMITS, TOAD_SCREENS, toadModeFor, type NameBook, type ToadAnswer, type ToadScreen } from "@/lib/ai/toad-snapshot";
 import { buildCodebook, buildStaffBook, clientFacts, codebookFor, opsClientFacts, pipelineFacts, redact, redactStaff, restore, restoreClients, restoreOpsBriefing, restoreProfile, restoreQuickAdd, restoreWorkOrderDrafts, restoreWorkPrompt, type Codebook, type StaffBook } from "@/lib/ai/snapshot";
 import { byImportance, EST_OPTIONS, isImportant, needsReview, parseSteps } from "@/lib/ops";
@@ -68,6 +70,8 @@ import {
   isGhlConfigured,
   readBilling,
   readAppointments,
+  readClientMessageText,
+  confirmedClientContact,
   readContactActivity,
   readLocationName,
   readOpportunities,
@@ -2904,7 +2908,7 @@ export async function decideContactMatch(form: FormData) {
 // log every request's exact cost, and save the answer for people to review.
 // ---------------------------------------------------------------------------
 
-async function logAiUsage(db: Awaited<ReturnType<typeof createDatabaseClient>>, feature: "briefing" | "client_profile" | "work_orders" | "work_prompt" | "quick_add" | "ask_toad" | "care_suggestions" | "care_draft" | "audit_words", r: AiResult) {
+async function logAiUsage(db: Awaited<ReturnType<typeof createDatabaseClient>>, feature: "briefing" | "client_profile" | "work_orders" | "work_prompt" | "quick_add" | "ask_toad" | "care_suggestions" | "care_draft" | "audit_words" | "message_insights", r: AiResult) {
   if (!r.startedAt) return; // never sent (budget stop, not set up): not a run, nothing charged
   const known = r.usage !== undefined && r.costUsd !== undefined;
   const row = {
@@ -5704,4 +5708,104 @@ export async function reviewIdea(form: FormData) {
   const { error } = await db.from("ideas").update({ status, reply: reply || null }).eq("id", id);
   if (error) console.warn(`Idea review refused: ${error.code}`);
   revalidatePath("/kit", "layout");
+}
+
+// ---------------------------------------------------------------------------
+// Client message summaries (0048, docs/CLIENT_MESSAGES_PLAN.md phase M1).
+// Owner and managers only. Reads the agency's recent messages with ONE client, and only
+// through a contact CONFIRMED as that client (never leads, prospects or anyone else).
+// The messages stay in memory for this one request: they are never saved, logged or sent
+// to the browser. The AI writes a summary; a person decides whether to save it.
+// ---------------------------------------------------------------------------
+
+export type MessageSummaryState =
+  | {
+      error?: string;
+      summary?: MessageInsights & { periodFrom: string; periodTo: string; messageCount: number; channels: string[] };
+      cost?: string;
+      saved?: boolean;
+    }
+  | undefined;
+
+export async function readClientMessages(_prev: MessageSummaryState, form: FormData): Promise<MessageSummaryState> {
+  await notWhilePreviewing();
+  void _prev;
+  const pre = await aiPreflight(); // owner or manager, AI set up, budget left
+  if ("error" in pre) return pre;
+  if (!isGhlConfigured()) return { error: "GoHighLevel isn't connected yet." };
+  const slug = text(form, "slug", 90);
+  const [roster, team] = await Promise.all([getRoster(), getTeam()]);
+  const client = roster.find((c) => c.id === slug);
+  if (!client?.dbId) return { error: "Unknown client." };
+  const db = await createDatabaseClient();
+  // Only a CONFIRMED link to this client opens its messages (the database rules apply to this read too).
+  const links = await db.from("ghl_contact_links").select("client_id, ghl_contact_id, contact_name, status").eq("client_id", client.dbId).eq("status", "confirmed");
+  if (links.error) return { error: "Couldn't check this client's GoHighLevel contact. Try again." };
+  const rows = (links.data ?? []) as { client_id: string; ghl_contact_id: string; contact_name: string | null; status: string }[];
+  const contact = confirmedClientContact(client.dbId, rows);
+  if (!contact) return { error: "Confirm this client's GoHighLevel contact first (Clients → Match clients to GoHighLevel contacts)." };
+  let lines;
+  try {
+    lines = await readClientMessageText(contact);
+  } catch (err) {
+    return { error: err instanceof GhlError ? err.message : "Couldn't read GoHighLevel. Try again in a minute." };
+  }
+  if (!lines) return { error: "GoHighLevel isn't connected yet." };
+  // This client is C1; every other client and team name in the text becomes a code too.
+  const book = buildCodebook([client, ...roster.filter((c) => c.id !== client.id)]);
+  const staff = buildStaffBook(team.members.map((m) => ({ id: m.id, name: m.name })));
+  const snap = messageSnapshot(lines, { code: "C1", book, staff, contactName: rows[0]?.contact_name ?? null });
+  if (!snap) return { error: "No texts, emails or chats with this client in the last 30 days." };
+  const result = await askAi({ task: MESSAGE_INSIGHTS_TASK, data: snap.data, schema: MESSAGE_INSIGHTS_SCHEMA, maxOutputTokens: 1200, remainingUsd: pre.remaining });
+  await logAiUsage(db, "message_insights", result);
+  if (!result.ok) return { error: result.message };
+  const insights = parseMessageInsights(result.data, book, staff);
+  if (!insights) return { error: "The AI's answer wasn't usable. Nothing was saved. Try again." };
+  return {
+    summary: { ...insights, periodFrom: snap.period.from, periodTo: snap.period.to, messageCount: snap.messageCount, channels: snap.channels },
+    cost: `$${result.costUsd.toFixed(3)}`,
+  };
+}
+
+/** "Save summary": keeps the summary only (never message text). Checked again here and by the database. */
+export async function saveMessageSummary(_prev: MessageSummaryState, form: FormData): Promise<MessageSummaryState> {
+  await notWhilePreviewing();
+  void _prev;
+  const me = await getCurrentMember();
+  if (!me || (me.role !== "owner" && me.role !== "manager")) return { error: "Only the owner or a manager can save summaries." };
+  const slug = text(form, "slug", 90);
+  const client = (await getRoster()).find((c) => c.id === slug);
+  if (!client?.dbId) return { error: "Unknown client." };
+  const insights = insightsFromForm(
+    (k) => text(form, k, 400),
+    (k) => form.getAll(k).filter((v): v is string => typeof v === "string").map((v) => v.slice(0, 400)),
+  );
+  if (!insights) return { error: "This summary is missing a headline, mood or next move." };
+  const from = text(form, "periodFrom", 10);
+  const to = text(form, "periodTo", 10);
+  const count = Number(text(form, "messageCount", 4));
+  const channels = form.getAll("channels").filter((v): v is string => typeof v === "string" && ["text", "email", "chat", "call", "other"].includes(v));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || !Number.isInteger(count) || count < 1 || !channels.length) {
+    return { error: "This summary is incomplete. Read the messages again." };
+  }
+  const db = await createDatabaseClient();
+  const { error } = await db.from("client_message_summaries").insert({
+    client_id: client.dbId,
+    period_start: from,
+    period_end: to,
+    message_count: Math.min(count, 500),
+    channels: [...new Set(channels)],
+    mood: insights.mood,
+    headline: insights.headline,
+    open_asks: insights.openAsks,
+    our_promises: insights.ourPromises,
+    waiting_questions: insights.waitingQuestions,
+    next_move: insights.nextMove,
+  });
+  if (error) {
+    console.warn(`Message summary refused: ${error.code}`);
+    return { error: MISSING_TABLE.has(error.code ?? "") ? "Saving summaries needs one setup step first (0048 SQL)." : "Couldn't save the summary." };
+  }
+  revalidatePath(`/clients/${client.id}`);
+  return { saved: true };
 }

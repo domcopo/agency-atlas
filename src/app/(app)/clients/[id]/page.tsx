@@ -14,7 +14,8 @@ import { ScoreRing } from "@/components/labels/charts";
 import { Pill, Provenance, StatusPill, healthStyle } from "@/components/labels/labels";
 import { Column, Columns } from "@/components/shell/Columns";
 import { PageHeader, SectionTitle } from "@/components/shell/PageHeader";
-import { getClientCareInfo, getJourneys, getJourneySteps, getStatusLog } from "@/lib/data-source";
+import { getClientCareInfo, getJourneys, getJourneySteps, getMessageSummaries, getStatusLog } from "@/lib/data-source";
+import { ClientMessagesCard } from "@/components/cards/ClientMessagesCard";
 import { setIntakeItem } from "@/app/actions";
 import { CareContactForm, NeedsOwnerForm } from "@/components/forms/ClientCareExtras";
 import { INTAKE_ITEMS, missingIntake } from "@/lib/journey";
@@ -88,6 +89,8 @@ export default async function ClientPage({ params }: Props) {
   const journey = journeys.bySlug.get(c.id);
   const reasonLabel = (r: string | null) => STATUS_REASONS.find(([k]) => k === r)?.[1] ?? null;
   const statusWord = { active: "Active", paused: "Paused", canceled: "Lost" } as Record<string, string>;
+  // Message summaries (0048): owner and managers only, current clients only.
+  const messages = usesDatabase() && isCurrent && (member?.role === "owner" || member?.role === "manager") ? await getMessageSummaries(c.dbId) : null;
 
   return (
     <>
@@ -476,6 +479,15 @@ export default async function ClientPage({ params }: Props) {
               <ProfileButton slug={c.id} label={profile ? "Refresh profile with AI" : "Draft a profile with AI"} disabled={ai.level === "blocked"} />
             </div>
           )}
+        </>
+      )}
+
+      {/* Message summaries (0048): owner and managers only; the server checks again, and the
+          database returns saved summaries to nobody else. */}
+      {messages && c.dbId && (
+        <>
+          <SectionTitle>Recent messages</SectionTitle>
+          <ClientMessagesCard slug={c.id} confirmed={messages.confirmed} ready={messages.ready} disabled={!canUseAi || ai.level === "blocked"} saved={messages.rows} />
         </>
       )}
 

@@ -1474,6 +1474,62 @@ export const getCompletions = cache(async (): Promise<Completion[]> => {
   });
 });
 
+/** A saved client message summary (0048). Never message text: only the short summary lines. */
+export interface SavedMessageSummary {
+  id: string;
+  periodFrom: string;
+  periodTo: string;
+  messageCount: number;
+  channels: string[];
+  mood: string;
+  headline: string;
+  openAsks: string[];
+  ourPromises: string[];
+  waitingQuestions: string[];
+  nextMove: string;
+  createdAt: string;
+}
+
+/**
+ * The newest saved message summaries for one client, plus whether its GoHighLevel contact is
+ * confirmed. Owner and managers only (the database returns nothing to anyone else).
+ * ready = false before 0048 runs.
+ */
+export async function getMessageSummaries(clientDbId: string | null | undefined, limit = 3): Promise<{ ready: boolean; confirmed: boolean; rows: SavedMessageSummary[] }> {
+  if (!usesDatabase() || !clientDbId) return { ready: false, confirmed: false, rows: [] };
+  const db = await createDatabaseClient();
+  const [summaries, link] = await Promise.all([
+    db
+      .from("client_message_summaries")
+      .select("id, period_start, period_end, message_count, channels, mood, headline, open_asks, our_promises, waiting_questions, next_move, created_at")
+      .eq("client_id", clientDbId)
+      .order("created_at", { ascending: false })
+      .limit(limit),
+    db.from("ghl_contact_links").select("client_id").eq("client_id", clientDbId).eq("status", "confirmed").limit(1),
+  ]);
+  const confirmed = !link.error && (link.data ?? []).length > 0;
+  if (summaries.error) return { ready: false, confirmed, rows: [] };
+  type Row = { id: string; period_start: string; period_end: string; message_count: number; channels: string[] | null; mood: string; headline: string; open_asks: string[] | null; our_promises: string[] | null; waiting_questions: string[] | null; next_move: string; created_at: string };
+  return {
+    ready: true,
+    confirmed,
+    rows: ((summaries.data ?? []) as Row[]).map((r) => ({
+      id: r.id,
+      periodFrom: r.period_start,
+      periodTo: r.period_end,
+      messageCount: r.message_count,
+      channels: r.channels ?? [],
+      mood: r.mood,
+      headline: r.headline,
+      openAsks: r.open_asks ?? [],
+      ourPromises: r.our_promises ?? [],
+      waitingQuestions: r.waiting_questions ?? [],
+      nextMove: r.next_move,
+      createdAt: r.created_at,
+    })),
+  };
+}
+
 /** Owner's matching screen: each current client with its GoHighLevel contact match or suggestions. */
 export async function getContactMatches() {
   if (!usesDatabase()) return { ready: false, rows: [] as { client: RosterClient; confirmed: { id: string; name: string | null } | null; suggestions: { id: string; name: string | null }[] }[] };
