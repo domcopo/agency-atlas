@@ -144,8 +144,9 @@ export function showsSamples(): boolean {
 /** Today's date. Real date with the database; a fixed date for the sample/demo data. */
 function today(): string {
   if (!usesDatabase()) return missionControl.today;
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  // New York's date, not the server's: the host runs on UTC, so after 7-8 PM Eastern its own
+  // date is already tomorrow (check-ins, overdue counts and daily goals would shift a day).
+  return nyDate(new Date());
 }
 
 /** The signed-in team member (once per request), or null. */
@@ -263,8 +264,8 @@ export const getTrashedIds = cache(async (): Promise<{ ready: boolean; clients: 
   if (!usesDatabase()) return none;
   const db = await createDatabaseClient();
   const [c, a] = await Promise.all([
-    db.from("clients").select("id").not("trashed_at", "is", null).limit(5000),
-    db.from("actions").select("id").not("trashed_at", "is", null).limit(5000),
+    readAllRows<Record<string, unknown>>((from, to, withCount) => db.from("clients").select("id", { count: withCount ? "exact" : undefined }).not("trashed_at", "is", null).order("id").range(from, to), 50000),
+    readAllRows<Record<string, unknown>>((from, to, withCount) => db.from("actions").select("id", { count: withCount ? "exact" : undefined }).not("trashed_at", "is", null).order("id").range(from, to), 50000),
   ]);
   if (c.error || a.error) return none;
   return { ready: true, clients: new Set((c.data ?? []).map((r) => r.id as string)), actions: new Set((a.data ?? []).map((r) => r.id as string)) };
@@ -339,7 +340,8 @@ async function readClientMoney(db: DbClient, rows: ClientRow[], careReady: boole
   if (!isOwner) return null;
   if (!careReady) return new Map(rows.map((r) => [r.id, Number(r.monthly_usd ?? 0)]));
   const { data, error } = await db.from("client_money").select("client_id, monthly_usd").limit(5000);
-  if (error) return new Map();
+  // Couldn't read the amounts: hide them (null) rather than show every client as $0.
+  if (error) return null;
   return new Map((data ?? []).map((m) => [m.client_id as string, Number(m.monthly_usd)]));
 }
 
@@ -348,7 +350,13 @@ export const getCareTouches = cache(async (): Promise<{ ready: boolean; byClient
   const byClient = new Map<string, TouchLog[]>();
   if (!usesDatabase()) return { ready: false, byClient };
   const db = await createDatabaseClient();
-  const { data, error } = await db.from("care_touches").select("client_id, step, status, happened_on").order("created_at", { ascending: false }).limit(10000);
+  // Paged (readAllRows): one plain read stops at 1,000 rows, and the oldest touches would drop
+  // out, making long-standing clients look back at the start of their journey.
+  const { data, error } = await readAllRows<Record<string, unknown>>(
+    (from, to, withCount) =>
+      db.from("care_touches").select("client_id, step, status, happened_on", { count: withCount ? "exact" : undefined }).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
+    50000,
+  );
   if (error) return { ready: false, byClient };
   for (const r of data ?? []) {
     const list = byClient.get(r.client_id as string) ?? [];
@@ -916,7 +924,12 @@ export const getActions = cache(async (): Promise<{ ready: boolean; promises: bo
   const none = { ready: false, promises: false, orders: false, review: false, cancel: false, doneWhen: false, actions: [] as ClientAction[], canceled: [] as ClientAction[] };
   if (!usesDatabase()) return none;
   const db = await createDatabaseClient();
-  const read = (cols: string) => db.from("actions").select(cols).order("created_at", { ascending: false }).limit(2000);
+  // Paged: one plain read stops at 1,000 rows, so older open work would drop off the boards.
+  const read = (cols: string) =>
+    readAllRows(
+      (from, to, withCount) => db.from("actions").select(cols, { count: withCount ? "exact" : undefined }).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
+      50000,
+    );
   // Newest setup level first; step down if a later setup step hasn't been run yet.
   const levels = [
     { cols: `${ACTION_COLS}, ${PROMISE_COLS}, ${ORDER_COLS}, ${REVIEW_COLS}, ${CANCEL_COLS}, ${STEPS_DONE_COL}, ${V2_COLS}, archived_at, internal, done_when`, promises: true, orders: true, review: true, cancel: true, doneWhen: true }, // 0038
@@ -1237,7 +1250,12 @@ export const getTrash = cache(async (): Promise<{ ready: boolean; canDelete: boo
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const [c, a, log] = await Promise.all([
     db.from("clients").select("id, name, trashed_at, trashed_by").not("trashed_at", "is", null).order("trashed_at", { ascending: false }).limit(500),
-    db.from("actions").select("id, kind, title, client_id, trashed_at, trashed_by").order("created_at", { ascending: false }).limit(5000),
+    // Every item (paged): trashed ones are listed, and the rest count as "attached" to a
+    // trashed client, the number shown before Delete forever.
+    readAllRows<Record<string, unknown>>(
+      (from, to, withCount) => db.from("actions").select("id, kind, title, client_id, trashed_at, trashed_by", { count: withCount ? "exact" : undefined }).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
+      50000,
+    ),
     me.role === "owner" ? db.from("deletion_log").select("kind, with_client, deleted_at").gte("deleted_at", since).order("deleted_at", { ascending: false }).limit(500) : null,
   ]);
   if (c.error || a.error) return none;
@@ -1455,6 +1473,62 @@ export const getCompletions = cache(async (): Promise<Completion[]> => {
     };
   });
 });
+
+/** A saved client message summary (0048). Never message text: only the short summary lines. */
+export interface SavedMessageSummary {
+  id: string;
+  periodFrom: string;
+  periodTo: string;
+  messageCount: number;
+  channels: string[];
+  mood: string;
+  headline: string;
+  openAsks: string[];
+  ourPromises: string[];
+  waitingQuestions: string[];
+  nextMove: string;
+  createdAt: string;
+}
+
+/**
+ * The newest saved message summaries for one client, plus whether its GoHighLevel contact is
+ * confirmed. Owner and managers only (the database returns nothing to anyone else).
+ * ready = false before 0048 runs.
+ */
+export async function getMessageSummaries(clientDbId: string | null | undefined, limit = 3): Promise<{ ready: boolean; confirmed: boolean; rows: SavedMessageSummary[] }> {
+  if (!usesDatabase() || !clientDbId) return { ready: false, confirmed: false, rows: [] };
+  const db = await createDatabaseClient();
+  const [summaries, link] = await Promise.all([
+    db
+      .from("client_message_summaries")
+      .select("id, period_start, period_end, message_count, channels, mood, headline, open_asks, our_promises, waiting_questions, next_move, created_at")
+      .eq("client_id", clientDbId)
+      .order("created_at", { ascending: false })
+      .limit(limit),
+    db.from("ghl_contact_links").select("client_id").eq("client_id", clientDbId).eq("status", "confirmed").limit(1),
+  ]);
+  const confirmed = !link.error && (link.data ?? []).length > 0;
+  if (summaries.error) return { ready: false, confirmed, rows: [] };
+  type Row = { id: string; period_start: string; period_end: string; message_count: number; channels: string[] | null; mood: string; headline: string; open_asks: string[] | null; our_promises: string[] | null; waiting_questions: string[] | null; next_move: string; created_at: string };
+  return {
+    ready: true,
+    confirmed,
+    rows: ((summaries.data ?? []) as Row[]).map((r) => ({
+      id: r.id,
+      periodFrom: r.period_start,
+      periodTo: r.period_end,
+      messageCount: r.message_count,
+      channels: r.channels ?? [],
+      mood: r.mood,
+      headline: r.headline,
+      openAsks: r.open_asks ?? [],
+      ourPromises: r.our_promises ?? [],
+      waitingQuestions: r.waiting_questions ?? [],
+      nextMove: r.next_move,
+      createdAt: r.created_at,
+    })),
+  };
+}
 
 /** Owner's matching screen: each current client with its GoHighLevel contact match or suggestions. */
 export async function getContactMatches() {

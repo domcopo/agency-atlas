@@ -22,23 +22,31 @@ export function keyMatches(key: string, expectedHex: string): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-// Per-server limit (wrong keys never reach the database, which has its own limit).
+// Per-server limits, kept apart so wrong keys can never lock out the owner: requests with a
+// wrong or missing key have their own counter, and requests with the right key have theirs
+// (the database has its own limit for those too).
 const WINDOW_MS = 10 * 60_000;
 export const MAX_PER_WINDOW = 60;
-let windowStart = 0;
-let hits = 0;
+export type LimitBucket = "right_key" | "wrong_key";
+const windows: Record<LimitBucket, { start: number; hits: number }> = {
+  right_key: { start: 0, hits: 0 },
+  wrong_key: { start: 0, hits: 0 },
+};
 
-export function overLimit(now = Date.now()): boolean {
-  if (now - windowStart > WINDOW_MS) {
-    windowStart = now;
-    hits = 0;
+export function overLimit(bucket: LimitBucket, now = Date.now()): boolean {
+  const w = windows[bucket];
+  if (now - w.start > WINDOW_MS) {
+    w.start = now;
+    w.hits = 0;
   }
-  hits++;
-  return hits > MAX_PER_WINDOW;
+  w.hits++;
+  return w.hits > MAX_PER_WINDOW;
 }
 
 /** Tests only: start a fresh window. */
 export function resetLimit() {
-  windowStart = 0;
-  hits = 0;
+  for (const w of Object.values(windows)) {
+    w.start = 0;
+    w.hits = 0;
+  }
 }

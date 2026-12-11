@@ -486,6 +486,8 @@ describe("AI budget math and name protection", async () => {
     const note = redact("Talked to Sam Sample about Pat Example (fictional)'s ads", book);
     expect(note).not.toMatch(/Sam Sample|Pat Example/);
     expect(note).toContain("[C2]");
+    // Every AI feature's free text also loses emails and phone numbers (not only BizToad).
+    expect(redact("Spoke to Sam Sample at 330-555-0123, owner@example.com; due 2026-11-20", book)).toBe("Spoke to [C2] at [phone removed], [email removed]; due 2026-11-20");
     expect(restore("Call [C2] today, then C1.", book)).toBe("Call Sam Sample today, then Pat Example (fictional).");
     expect(restore("Check [C99]", book)).toBe("Check [unknown client]");
     expect(restoreClients(["C1", "[C2]", "C99", "C1"], book).map((c) => c.slug)).toEqual(["pat-example", "sam-sample"]);

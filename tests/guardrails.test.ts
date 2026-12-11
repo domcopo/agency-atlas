@@ -356,9 +356,56 @@ describe("GoHighLevel read-only (Phase 3)", () => {
     );
   });
 
-  it("never reads message text, emails or phone numbers from GoHighLevel (Phase 6: times only)", () => {
-    expect(ghl).not.toMatch(/\.(body|email|phone|lastMessageBody|from|to)\b/);
-    expect(ghl).not.toMatch(/\[\s*["'`](body|email|phone|lastMessageBody|from|to)["'`]\s*\]/);
+  // Replaced 2026-12-10 with the owner's approval of docs/CLIENT_MESSAGES_PLAN.md (M1). The old
+  // test said "never reads message text". Now: message text and an email's subject may be read
+  // ONLY inside the marked CLIENT MESSAGE TEXT (0048) block; everything else is unchanged.
+  const START = "// --- CLIENT MESSAGE TEXT (0048) start ---";
+  const END = "// --- CLIENT MESSAGE TEXT (0048) end ---";
+  const block = ghl.slice(ghl.indexOf(START), ghl.indexOf(END));
+  const outside = ghl.slice(0, ghl.indexOf(START)) + ghl.slice(ghl.indexOf(END));
+
+  it("has exactly one marked block that may read message text", () => {
+    expect(ghl.split(START).length).toBe(2);
+    expect(ghl.split(END).length).toBe(2);
+    expect(ghl.indexOf(END)).toBeGreaterThan(ghl.indexOf(START));
+  });
+
+  it("outside that block: never reads message text, emails or phone numbers (Phase 6: times only)", () => {
+    expect(outside).not.toMatch(/\.(body|subject|email|phone|lastMessageBody|from|to)\b/);
+    expect(outside).not.toMatch(/\[\s*["'`](body|subject|email|phone|lastMessageBody|from|to)["'`]\s*\]/);
+  });
+
+  it("inside that block: only the message text and an email's subject; never phones, addresses or senders", () => {
+    expect(block).not.toMatch(/\.(phone|lastMessageBody|from|to|attachments|emailFrom|emailTo|cc|bcc)\b/);
+    expect(block).not.toMatch(/\[\s*["'`][A-Za-z]+["'`]\s*\]/); // no field access by string
+    // ".email" only as the email-details object, read for its subject.
+    expect([...block.matchAll(/[\w.]*\.email\b/g)].map((m) => m[0])).toEqual(["m.meta.email", "m.meta.email"]);
+    expect([...block.matchAll(/\.body\b/g)].length).toBe(1);
+  });
+
+  it("message text can only be read for a CONFIRMED client contact", () => {
+    // The reader takes a ConfirmedClientContact, and only confirmedClientContact() makes one.
+    expect(block).toMatch(/export async function readClientMessageText\(contact: ConfirmedClientContact\)/);
+    expect([...ghl.matchAll(/as ConfirmedClientContact/g)].length).toBe(1);
+    expect(block).toMatch(/l\.status === "confirmed"/);
+    // Nothing else in the app can forge one.
+    expect(findMatches([/as ConfirmedClientContact/]).map((h) => h.split(":")[0])).toEqual([GHL_MODULE]);
+  });
+
+  it("the message summary action never logs, saves or returns the messages", () => {
+    const actions = readFileSync(join(ROOT, "src/app/actions.ts"), "utf8");
+    const start = actions.indexOf("export async function readClientMessages(");
+    const body = actions.slice(start, actions.indexOf("\n}\n", start));
+    expect(start).toBeGreaterThan(0);
+    expect(body).not.toMatch(/console\./);
+    expect(body).not.toMatch(/\.(insert|upsert|update)\(/);
+    expect(body).not.toMatch(/logActivity|notify/);
+    // The answer to the browser is the checked summary, never the lines or the snapshot.
+    for (const ret of body.match(/return \{[\s\S]*?\};/g) ?? []) expect(ret).not.toMatch(/\b(lines|snap\.data|messages)\b/);
+    // Only the owner or a manager (aiPreflight) and only through the confirmed link.
+    expect(body).toMatch(/await aiPreflight\(\)/);
+    expect(body).toMatch(/\.eq\("status", "confirmed"\)/);
+    expect(body).toMatch(/confirmedClientContact\(/);
   });
 
   it("no GoHighLevel SDK or write-capable package is installed", () => {

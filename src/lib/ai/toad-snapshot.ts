@@ -12,7 +12,7 @@ import { isHot, lastTouchByLead, nyDay, targetProgress, touchesOn, type LeadFoll
 import type { MemberRole } from "@/lib/roles";
 import { isOpenProspect, type Prospect, type ScoutVisit } from "@/lib/scout";
 import type { ClientAction } from "@/lib/types";
-import { redact, redactStaff, restoreWithStaff, type Codebook, type StaffBook } from "./snapshot";
+import { redact, redactStaff, restoreWithStaff, scrubContacts, type Codebook, type StaffBook } from "./snapshot";
 
 export const TOAD_LIMITS = {
   questionChars: 1000,
@@ -61,18 +61,14 @@ export const TOAD_SCREENS: Record<"full" | "sales" | "developer", ToadScreen[]> 
 };
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PHONE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 
 // Dollar amounts typed into notes, reasons or titles ("$750/mo", "$1.2K", "USD 300").
 // Also bare "750/mo" or "1.2K per month" with no dollar sign.
 const DOLLARS =
   /(?:\$|\bUSD\s?)\s?\d[\d,]*(?:\.\d+)?\s?(?:[kKmM]\b)?(?:\s?(?:\/\s?(?:mo|month|yr|year)\b|(?:a|per)\s(?:month|year)))?|\b\d[\d,]*(?:\.\d+)?\s?[kK]?\s?(?:\/\s?(?:mo|month)\b|per\smonth\b)/g;
 
-/** Emails and phone numbers in free text are blanked before anything is sent. */
-export function scrubContacts(text: string): string {
-  return text.replace(EMAIL, "[email removed]").replace(PHONE, "[phone removed]");
-}
+// Emails and phone numbers are blanked by scrubContacts (snapshot.ts), which every AI feature uses.
+export { scrubContacts };
 
 /** Dollar amounts in free text are blanked too: BizToad never sees or repeats money. */
 export function scrubMoney(text: string): string {

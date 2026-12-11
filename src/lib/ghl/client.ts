@@ -451,6 +451,118 @@ export async function readContactActivity(contactId: string): Promise<GhlContact
 }
 
 // ---------------------------------------------------------------------------
+// --- CLIENT MESSAGE TEXT (0048) start ---
+// docs/CLIENT_MESSAGES_PLAN.md, phase M1 (approved by the owner 2026-12-10).
+// The ONLY place in the app that reads message text. Rules (pinned in guardrails.test.ts):
+// * It only accepts a ConfirmedClientContact, which only confirmedClientContact() can make,
+//   and only from a CONFIRMED link to one of our clients. Leads, prospects, our clients'
+//   customers and unconfirmed contacts can never reach it.
+// * Same read-only GETs as Phase 6 (no new addresses), the agency's own sub-account only.
+// * The text is returned to the caller in memory, never logged or saved. Email addresses,
+//   phone numbers, sender/recipient fields and attachments are never read.
+// * Calls: only that a call happened and its length (transcripts are phase M3, not built).
+// ---------------------------------------------------------------------------
+
+declare const confirmedBrand: unique symbol;
+/** A GoHighLevel contact the database says is CONFIRMED as one of our clients. */
+export type ConfirmedClientContact = { readonly contactId: string; readonly [confirmedBrand]: true };
+
+/**
+ * The one way to get a ConfirmedClientContact: the client's links as read from
+ * ghl_contact_links. Returns null unless exactly one valid link is confirmed for that client.
+ */
+export function confirmedClientContact(
+  clientDbId: string,
+  links: { client_id: string; ghl_contact_id: string; status: string }[],
+): ConfirmedClientContact | null {
+  const mine = links.filter((l) => l.client_id === clientDbId && l.status === "confirmed" && /^[A-Za-z0-9]{6,40}$/.test(l.ghl_contact_id));
+  const only = mine.length === 1 ? mine[0] : undefined;
+  if (!only) return null;
+  return { contactId: only.ghl_contact_id } as ConfirmedClientContact;
+}
+
+export interface ClientMessageLine {
+  at: string;
+  /** Who wrote it: the client, or someone at the agency (or an automation of ours). */
+  from: "client" | "agency";
+  channel: "text" | "email" | "chat" | "call" | "other";
+  /** Sent by a workflow or campaign, not typed by a person. */
+  automated: boolean;
+  /** Plain text, tags removed, at most MESSAGE_CHAR_CAP characters. Calls: "(call, N min)". */
+  text: string;
+}
+
+export const MESSAGE_DAYS = 30;
+export const MESSAGE_MAX = 60;
+export const MESSAGE_CHAR_CAP = 600;
+
+/** HTML (emails) → plain text, spaces collapsed. Never interprets anything. */
+function plainText(v: unknown): string {
+  if (typeof v !== "string") return "";
+  return v
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Raw GoHighLevel messages → short lines, newest last. Keeps the last MESSAGE_DAYS days and
+ * at most MESSAGE_MAX messages. Reads the message text and an email's subject; nothing else.
+ */
+export function clientMessageLines(raw: unknown[], now: Date): ClientMessageLine[] {
+  const since = new Date(now.getTime() - MESSAGE_DAYS * 86_400_000).toISOString();
+  const out: ClientMessageLine[] = [];
+  for (const m of raw.filter(isObj)) {
+    const at = cleanTime(m.dateAdded);
+    const dir = m.direction === "inbound" ? "client" : m.direction === "outbound" ? "agency" : null;
+    const ch = channelOf(m);
+    if (!at || at < since || !dir || !ch) continue;
+    const channel = (["text", "email", "chat", "call"] as const).find((c) => c === ch) ?? "other";
+    const automated = dir === "agency" && typeof m.source === "string" && AUTOMATED.has(m.source.toLowerCase());
+    let text: string;
+    if (channel === "call") {
+      const meta = isObj(m.meta) ? m.meta : {};
+      const secs = typeof meta.callDuration === "number" && meta.callDuration >= 0 && meta.callDuration < 86_400 ? meta.callDuration : null;
+      text = secs === null ? "(call)" : `(call, ${Math.max(1, Math.round(secs / 60))} min)`;
+    } else {
+      const meta = isObj(m.meta) && isObj(m.meta.email) ? m.meta.email : null;
+      const subject = meta ? plainText(meta.subject) : "";
+      const body = plainText(m.body);
+      text = [subject && `Subject: ${subject}`, body].filter(Boolean).join(" — ");
+    }
+    if (!text) continue;
+    out.push({ at, from: dir, channel, automated, text: text.length > MESSAGE_CHAR_CAP ? `${text.slice(0, MESSAGE_CHAR_CAP)}…` : text });
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at)).slice(-MESSAGE_MAX);
+}
+
+/** The recent messages with ONE confirmed client contact (up to 3 conversations x 50 messages). */
+export async function readClientMessageText(contact: ConfirmedClientContact): Promise<ClientMessageLine[] | null> {
+  const s = settings();
+  if (!s || !/^[A-Za-z0-9]{6,40}$/.test(contact.contactId)) return null;
+  await pause(150);
+  const found = await get("/conversations/search", { locationId: s.locationId, contactId: contact.contactId, limit: "3" });
+  const convos = parseConversationCandidates(list(isObj(found) ? found.conversations : null)).filter((c) => c.contactId === contact.contactId);
+  const all: unknown[] = [];
+  for (const c of convos.slice(0, 3)) {
+    await pause(150);
+    const page = await get(`/conversations/${c.conversationId}/messages`, { limit: "50" });
+    const box = isObj(page) && isObj(page.messages) ? page.messages : null;
+    all.push(...list(box ? box.messages : null));
+  }
+  return clientMessageLines(all, new Date());
+}
+// --- CLIENT MESSAGE TEXT (0048) end ---
+
+// ---------------------------------------------------------------------------
 // Billing (0015): invoices and payments, minimum fields only. Owner only.
 // Everything else in GoHighLevel's answer (contact details, card details, items,
 // notes, business details) is never read.

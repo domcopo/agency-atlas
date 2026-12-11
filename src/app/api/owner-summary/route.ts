@@ -19,13 +19,17 @@ const reply = (status: number, body: unknown, extra: Record<string, string> = {}
 export async function GET(request: Request): Promise<Response> {
   const expected = expectedFingerprint();
   if (!expected) return reply(404, { error: "not found" });
-  if (overLimit()) return reply(429, { error: "too many requests" }, { "Retry-After": "600" });
+  const tooMany = () => reply(429, { error: "too many requests" }, { "Retry-After": "600" });
 
+  // The key is checked first, so strangers sending wrong keys use up only their own counter
+  // and can't lock the owner's dashboard out.
   const key = bearerKey(request.headers.get("authorization"));
   if (!key || !keyMatches(key, expected)) {
+    if (overLimit("wrong_key")) return tooMany();
     console.warn("Owner summary: missing or wrong key"); // never logs the key
     return reply(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
   }
+  if (overLimit("right_key")) return tooMany();
 
   const result = await readOwnerSummary(key);
   if (result === "error") return reply(503, { error: "unavailable" });
