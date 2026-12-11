@@ -1,6 +1,13 @@
 # Plan: Client Pulse, automatic message summaries (phase M2)
 
-Status: **PLAN ONLY, 2026-12-10. Nothing built. Waiting for the owner's answers and approval (CLAUDE.md rule 8).**
+Status: **Step 1 approved by the owner 2026-12-10 and built on branch `docs/client-pulse-plan` (not merged, not deployed). Migration `0049` written, not run.** Step 2 (true hourly timer) and M3 (call transcripts) still need approval.
+
+Built as planned, with these choices (owner can change them):
+- Automatic summaries are **off** until the owner switches them on (Clients → Client Pulse → owner settings) and switches on each client ("Auto on"). Suggested start: 2–3 pilot clients.
+- Caps as drafted: 1 per client per hour (database refuses a 2nd within 50 minutes), 10 clients per visit, 60 per day (database-enforced). Stops at 80% of the AI budget and after 120 seconds per visit (pages allow 180 s).
+- Mood does **not** change health scores (decision 5 still open).
+- Auto runs show under the same "Message Summaries" bot in the cost log (the log has no manual/auto field); the summaries themselves are marked `source = 'auto'`.
+- Raising the monthly AI budget is the owner's step (the default $10 covers roughly 300 summaries).
 Builds on M1 (`docs/CLIENT_MESSAGES_PLAN.md`, live 2026-12-10). Call transcripts stay in M3 (separate approval).
 
 ## What the owner asked for

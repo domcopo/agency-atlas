@@ -13,6 +13,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { messageSnapshot } from "@/lib/ai/message-snapshot";
 import { insightsFromForm, parseMessageInsights, type MessageInsights } from "@/lib/message-insights";
+import { hasNewActivity, latestActivity, pickDueClients, PULSE_RULES } from "@/lib/message-pulse";
 import { askAi, MESSAGE_INSIGHTS_SCHEMA, MESSAGE_INSIGHTS_TASK, CARE_DRAFT_SCHEMA, CARE_DRAFT_TASK, CARE_MOVES_SCHEMA, CARE_MOVES_TASK, isAiConfigured, textRequestWorstCase, TOAD_DRAFT_SCHEMA, TOAD_DRAFT_TASK, TOAD_SCHEMA, TOAD_TASK, OPS_BRIEFING_SCHEMA, OPS_BRIEFING_TASK, PROFILE_SCHEMA, PROFILE_TASK, WORK_ORDERS_SCHEMA, WORK_ORDERS_TASK, WORK_PROMPT_SCHEMA, WORK_PROMPT_TASK, QUICK_ADD_SCHEMA, QUICK_ADD_TASK, type AiResult } from "@/lib/ai/client";
 import { buildDeveloperToadFacts, buildNameBook, buildSalesToadFacts, buildToadFacts, cleanHistory, cleanQuestion, pipelineCounts, restoreToadAnswer, TOAD_LIMITS, TOAD_SCREENS, toadModeFor, type NameBook, type ToadAnswer, type ToadScreen } from "@/lib/ai/toad-snapshot";
 import { buildCodebook, buildStaffBook, clientFacts, codebookFor, opsClientFacts, pipelineFacts, redact, redactStaff, restore, restoreClients, restoreOpsBriefing, restoreProfile, restoreQuickAdd, restoreWorkOrderDrafts, restoreWorkPrompt, type Codebook, type StaffBook } from "@/lib/ai/snapshot";
@@ -72,6 +73,7 @@ import {
   readAppointments,
   readClientMessageText,
   confirmedClientContact,
+  type ConfirmedClientContact,
   readContactActivity,
   readLocationName,
   readOpportunities,
@@ -5744,26 +5746,62 @@ export async function readClientMessages(_prev: MessageSummaryState, form: FormD
   const rows = (links.data ?? []) as { client_id: string; ghl_contact_id: string; contact_name: string | null; status: string }[];
   const contact = confirmedClientContact(client.dbId, rows);
   if (!contact) return { error: "Confirm this client's GoHighLevel contact first (Clients → Match clients to GoHighLevel contacts)." };
+  const out = await summarizeClient(db, { client, roster, team, contact, contactName: rows[0]?.contact_name ?? null, remainingUsd: pre.remaining });
+  if ("error" in out) return { error: out.error };
+  return { summary: out.summary, cost: `$${out.costUsd.toFixed(3)}` };
+}
+
+type MessageSummary = NonNullable<NonNullable<MessageSummaryState>["summary"]>;
+
+/**
+ * Reads one client's recent messages (only through a ConfirmedClientContact), has the AI
+ * summarize them, and returns the checked summary. Shared by "Read recent messages" and
+ * the automatic catch-up (0049). Saves nothing and logs nothing but the AI cost; the
+ * messages stay in memory for this call only.
+ */
+async function summarizeClient(
+  db: Db,
+  p: { client: RosterClient; roster: RosterClient[]; team: { members: { id: string; name: string }[] }; contact: ConfirmedClientContact; contactName: string | null; remainingUsd: number },
+): Promise<{ error: string; stop?: boolean } | { summary: MessageSummary; costUsd: number }> {
   let lines;
   try {
-    lines = await readClientMessageText(contact);
+    lines = await readClientMessageText(p.contact);
   } catch (err) {
-    return { error: err instanceof GhlError ? err.message : "Couldn't read GoHighLevel. Try again in a minute." };
+    return { error: err instanceof GhlError ? err.message : "Couldn't read GoHighLevel. Try again in a minute.", stop: true };
   }
-  if (!lines) return { error: "GoHighLevel isn't connected yet." };
+  if (!lines) return { error: "GoHighLevel isn't connected yet.", stop: true };
   // This client is C1; every other client and team name in the text becomes a code too.
-  const book = buildCodebook([client, ...roster.filter((c) => c.id !== client.id)]);
-  const staff = buildStaffBook(team.members.map((m) => ({ id: m.id, name: m.name })));
-  const snap = messageSnapshot(lines, { code: "C1", book, staff, contactName: rows[0]?.contact_name ?? null });
+  const book = buildCodebook([p.client, ...p.roster.filter((c) => c.id !== p.client.id)]);
+  const staff = buildStaffBook(p.team.members.map((m) => ({ id: m.id, name: m.name })));
+  const snap = messageSnapshot(lines, { code: "C1", book, staff, contactName: p.contactName });
   if (!snap) return { error: "No texts, emails or chats with this client in the last 30 days." };
-  const result = await askAi({ task: MESSAGE_INSIGHTS_TASK, data: snap.data, schema: MESSAGE_INSIGHTS_SCHEMA, maxOutputTokens: 1200, remainingUsd: pre.remaining });
+  const result = await askAi({ task: MESSAGE_INSIGHTS_TASK, data: snap.data, schema: MESSAGE_INSIGHTS_SCHEMA, maxOutputTokens: 1200, remainingUsd: p.remainingUsd });
   await logAiUsage(db, "message_insights", result);
-  if (!result.ok) return { error: result.message };
+  if (!result.ok) return { error: result.message, stop: true };
   const insights = parseMessageInsights(result.data, book, staff);
   if (!insights) return { error: "The AI's answer wasn't usable. Nothing was saved. Try again." };
   return {
     summary: { ...insights, periodFrom: snap.period.from, periodTo: snap.period.to, messageCount: snap.messageCount, channels: snap.channels },
-    cost: `$${result.costUsd.toFixed(3)}`,
+    costUsd: result.costUsd,
+  };
+}
+
+/** The database row for a checked summary (summary lines only, never message text). */
+function summaryRow(clientDbId: string, s: MessageSummary, source: "manual" | "auto") {
+  return {
+    client_id: clientDbId,
+    period_start: s.periodFrom,
+    period_end: s.periodTo,
+    message_count: Math.min(s.messageCount, 500),
+    channels: [...new Set(s.channels)],
+    mood: s.mood,
+    headline: s.headline,
+    open_asks: s.openAsks,
+    our_promises: s.ourPromises,
+    waiting_questions: s.waitingQuestions,
+    next_move: s.nextMove,
+    // "source" exists from 0049 on; before it, manual saves leave it out (the database default is "manual").
+    ...(source === "auto" ? { source } : {}),
   };
 }
 
@@ -5789,23 +5827,146 @@ export async function saveMessageSummary(_prev: MessageSummaryState, form: FormD
     return { error: "This summary is incomplete. Read the messages again." };
   }
   const db = await createDatabaseClient();
-  const { error } = await db.from("client_message_summaries").insert({
-    client_id: client.dbId,
-    period_start: from,
-    period_end: to,
-    message_count: Math.min(count, 500),
-    channels: [...new Set(channels)],
-    mood: insights.mood,
-    headline: insights.headline,
-    open_asks: insights.openAsks,
-    our_promises: insights.ourPromises,
-    waiting_questions: insights.waitingQuestions,
-    next_move: insights.nextMove,
-  });
+  const { error } = await db
+    .from("client_message_summaries")
+    .insert(summaryRow(client.dbId, { ...insights, periodFrom: from, periodTo: to, messageCount: count, channels }, "manual"));
   if (error) {
     console.warn(`Message summary refused: ${error.code}`);
     return { error: MISSING_TABLE.has(error.code ?? "") ? "Saving summaries needs one setup step first (0048 SQL)." : "Couldn't save the summary." };
   }
   revalidatePath(`/clients/${client.id}`);
   return { saved: true };
+}
+
+// ---------------------------------------------------------------------------
+// Client Pulse: automatic summaries (0049, docs/CLIENT_PULSE_PLAN.md, M2 step 1).
+// Catch-up on open: when the owner or a manager opens Home or Clients, Atlas checks the
+// clients the owner switched on, and for each one not checked in the last hour reads its
+// message TIMES; only if something is new does it read and summarize the messages, exactly
+// as "Read recent messages" does, and save the summary. Everything runs as that person,
+// under the database's rules (which also enforce the hourly and daily caps). It stops at
+// 80% of the monthly AI budget, after the per-visit cap, or after 120 seconds.
+// ---------------------------------------------------------------------------
+
+const NEEDS_0049 = "Automatic summaries need one setup step first (run 0049 in Supabase).";
+
+export async function autoMessageSummaries(): Promise<void> {
+  await notWhilePreviewing(); // callers catch this; a preview never starts anything
+  const me = await getCurrentMember();
+  if (!me || (me.role !== "owner" && me.role !== "manager") || !isGhlConfigured() || !isAiConfigured()) return;
+  const status = await getAiStatus();
+  if (!status.tablesReady || status.level === "blocked" || status.pct >= PULSE_RULES.budgetStopPct) return;
+  const db = await createDatabaseClient();
+  const [settings, auto] = await Promise.all([
+    db.from("message_auto_settings").select("enabled, per_visit").maybeSingle(),
+    db.from("message_auto_clients").select("client_id, auto_on, checked_at, summarized_through").eq("auto_on", true),
+  ]);
+  if (settings.error || auto.error || !settings.data?.enabled) return; // off, or 0049 not run yet
+  const autoRows = (auto.data ?? []) as { client_id: string; auto_on: boolean; checked_at: string; summarized_through: string | null }[];
+  const due = pickDueClients(
+    autoRows.map((r) => ({ clientId: r.client_id, autoOn: r.auto_on, checkedAt: r.checked_at })),
+    new Date(),
+    Number(settings.data.per_visit) || 1,
+  );
+  if (!due.length) return;
+  // Read everything that needs this request (sign-in, client list, team) now; after() can't.
+  const [roster, team] = await Promise.all([getRoster(), getTeam()]);
+  const links = await db.from("ghl_contact_links").select("client_id, ghl_contact_id, contact_name, status").in("client_id", due).eq("status", "confirmed");
+  if (links.error) return;
+  const linkRows = (links.data ?? []) as { client_id: string; ghl_contact_id: string; contact_name: string | null; status: string }[];
+  // Room below the 80% line; askAi also checks each call's worst case against it.
+  let roomUsd = (status.budgetUsd * PULSE_RULES.budgetStopPct) / 100 - status.spentUsd;
+  const started = Date.now();
+  after(async () => {
+    for (const clientId of due) {
+      if (Date.now() - started > PULSE_RULES.visitSeconds * 1000 || roomUsd <= 0) break;
+      const client = roster.find((c) => c.dbId === clientId);
+      if (!client || (client.status !== "active" && client.status !== "paused")) continue;
+      // Claim the client: only one visit checks it each hour (two managers at once can't both).
+      const cutoff = new Date(Date.now() - PULSE_RULES.checkEveryMinutes * 60_000).toISOString();
+      const claim = await db
+        .from("message_auto_clients")
+        .update({ checked_at: new Date().toISOString() })
+        .eq("client_id", clientId)
+        .eq("auto_on", true)
+        .lte("checked_at", cutoff)
+        .select("client_id");
+      if (claim.error || (claim.data ?? []).length !== 1) continue;
+      const mine = linkRows.filter((r) => r.client_id === clientId);
+      const contact = confirmedClientContact(clientId, mine);
+      if (!contact) continue;
+      // Times only first: no message text is read unless something is new.
+      let times;
+      try {
+        times = await readContactActivity(contact.contactId);
+      } catch {
+        break; // GoHighLevel stopped answering: try again on a later visit
+      }
+      if (!times) break;
+      await db.from("message_auto_clients").update({ last_inbound_at: times.lastInboundAt, last_outbound_at: times.lastOutboundAt }).eq("client_id", clientId);
+      const before = autoRows.find((r) => r.client_id === clientId)?.summarized_through ?? null;
+      if (!hasNewActivity(times, before)) continue;
+      const out = await summarizeClient(db, { client, roster, team, contact, contactName: mine[0]?.contact_name ?? null, remainingUsd: roomUsd });
+      if ("error" in out) {
+        if (out.stop) break;
+        continue;
+      }
+      roomUsd -= out.costUsd;
+      const saved = await db.from("client_message_summaries").insert(summaryRow(clientId, out.summary, "auto"));
+      if (saved.error) {
+        console.warn(`Automatic summary refused: ${saved.error.code}`); // a cap or a switch: the code only
+        if (saved.error.code === "23514") break; // daily cap reached
+        continue;
+      }
+      await db.from("message_auto_clients").update({ summarized_through: latestActivity(times) }).eq("client_id", clientId);
+    }
+    revalidatePath("/clients", "layout");
+  });
+}
+
+type PulseState = { error?: string; ok?: boolean } | undefined;
+
+/** Owner: automatic summaries on or off for the whole agency, and the caps. */
+export async function setMessageAutoSettings(_prev: PulseState, form: FormData): Promise<PulseState> {
+  await notWhilePreviewing();
+  void _prev;
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can change automatic summaries." };
+  const perVisit = Math.round(Number(text(form, "perVisit", 3)));
+  const perDay = Math.round(Number(text(form, "perDay", 4)));
+  if (!Number.isInteger(perVisit) || perVisit < 1 || perVisit > 20) return { error: "Clients per visit: 1 to 20." };
+  if (!Number.isInteger(perDay) || perDay < 1 || perDay > 200) return { error: "Summaries per day: 1 to 200." };
+  const db = await createDatabaseClient();
+  const { data, error } = await db
+    .from("message_auto_settings")
+    .update({ enabled: form.get("enabled") === "on", per_visit: perVisit, per_day: perDay, updated_by: me.userId, updated_at: new Date().toISOString() })
+    .eq("id", true)
+    .select("id");
+  if (error || !data?.length) {
+    if (error) console.warn(`Automatic summary settings refused: ${error.code}`);
+    return { error: error && MISSING_TABLE.has(error.code ?? "") ? NEEDS_0049 : "Couldn't save the settings." };
+  }
+  revalidatePath("/clients", "layout");
+  return { ok: true };
+}
+
+/** Owner: automatic summaries on or off for one client. */
+export async function setClientMessageAuto(_prev: PulseState, form: FormData): Promise<PulseState> {
+  await notWhilePreviewing();
+  void _prev;
+  const me = await getCurrentMember();
+  if (!me || me.role !== "owner") return { error: "Only the owner can switch automatic summaries." };
+  const client = (await getRoster()).find((c) => c.id === text(form, "slug", 90));
+  if (!client?.dbId) return { error: "Unknown client." };
+  const on = text(form, "on", 5) === "true";
+  const db = await createDatabaseClient();
+  const updated = await db.from("message_auto_clients").update({ auto_on: on }).eq("client_id", client.dbId).select("client_id");
+  let error = updated.error;
+  if (!error && !(updated.data ?? []).length) error = (await db.from("message_auto_clients").insert({ client_id: client.dbId, auto_on: on })).error;
+  if (error) {
+    console.warn(`Automatic summary switch refused: ${error.code}`);
+    return { error: MISSING_TABLE.has(error.code ?? "") ? NEEDS_0049 : "Couldn't change the switch." };
+  }
+  revalidatePath("/clients", "layout");
+  return { ok: true };
 }

@@ -38,6 +38,7 @@ import {
   getWinLoss,
   tierOf,
   usesDatabase,
+  getClientPulse,
 } from "@/lib/data-source";
 import { OwnerGaps } from "@/components/cards/OwnerGaps";
 import { WinLossSection } from "@/components/cards/WinLossSection";
@@ -54,6 +55,8 @@ import { SidePanel } from "@/components/clients/SidePanel";
 import { ClientDrawer, PipelineOverlay } from "@/components/clients/Overlay";
 import { PipelineBody, pipelineQuery } from "@/components/clients/PipelineBody";
 import { ClientDrawerBody } from "@/components/clients/ClientDrawerBody";
+import { ClientPulse } from "@/components/clients/ClientPulse";
+import { autoMessageSummaries } from "@/app/actions";
 import type { HealthLevel } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Clients" };
@@ -92,6 +95,11 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   const ops = await getOps();
   const member = usesDatabase() ? await getMember() : null;
   const lead = Boolean(member && isLead(member.role));
+  // Client Pulse (0049): owner and managers. Opening Clients also starts the hourly catch-up
+  // of automatic summaries in the background (switched-on clients only; never blocks the page).
+  const ownerOrManager = member?.role === "owner" || member?.role === "manager";
+  if (ownerOrManager) await autoMessageSummaries().catch(() => undefined);
+  const pulse = ownerOrManager ? await getClientPulse() : null;
   const staff = (await getTeam()).members.map((m) => ({ id: m.id, name: m.name }));
   const noNextIds = new Set(ops.gaps.noNextAction.map((c) => c.id));
   const gapClients = ops.clients
@@ -360,6 +368,13 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
               </section>
 
               <ActionCards cards={cards} clientHref={clientHref} staffId={member?.staffId ?? null} />
+
+              {pulse && (
+                <section id="pulse" className="scroll-mt-16">
+                  <SectionTitle aside={`${pulse.rows.length} ${pulse.rows.length === 1 ? "client" : "clients"}`}>Client Pulse</SectionTitle>
+                  <ClientPulse view={pulse} />
+                </section>
+              )}
             </>
           ) : (
             <>
