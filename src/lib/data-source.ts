@@ -78,6 +78,7 @@ import { billingState, billingTotals, clientBilling, paymentAlerts, planVsCollec
 import { loadPrivateRoster, loadPrivateTeam, parseRoster } from "@/lib/private-data";
 import { createDatabaseClient, getCurrentMember, getTwoFactorState, isDatabaseConfigured } from "@/lib/supabase/server";
 import { readAllRows } from "@/lib/paging";
+import { buildPulse, PULSE_RULES, type PulseInput, type PulseRow } from "@/lib/message-pulse";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import type {
@@ -1527,6 +1528,97 @@ export async function getMessageSummaries(clientDbId: string | null | undefined,
       nextMove: r.next_move,
       createdAt: r.created_at,
     })),
+  };
+}
+
+export interface ClientPulseView {
+  /** 0049 has run. */
+  ready: boolean;
+  isOwner: boolean;
+  settings: { enabled: boolean; perVisit: number; perDay: number } | null;
+  rows: PulseRow[];
+  /** Automatic summaries saved in the last 24 hours (against the daily cap). */
+  autoToday: number;
+}
+
+/**
+ * Client Pulse board (0049): every current client with a confirmed GoHighLevel contact, its
+ * mood timeline from saved summaries, and how long it has waited on us (message TIMES only).
+ * Owner and managers only (the database returns nothing to anyone else).
+ */
+export async function getClientPulse(): Promise<ClientPulseView> {
+  const empty: ClientPulseView = { ready: false, isOwner: false, settings: null, rows: [], autoToday: 0 };
+  if (!usesDatabase()) return empty;
+  const me = await getMember();
+  if (!me || (me.role !== "owner" && me.role !== "manager")) return empty;
+  const db = await createDatabaseClient();
+  const since = new Date(Date.now() - PULSE_RULES.timelineDays * 86_400_000).toISOString();
+  const [roster, links, stats, settings, auto, summaries] = await Promise.all([
+    getRoster(),
+    db.from("ghl_contact_links").select("client_id").eq("status", "confirmed"),
+    db.from("ghl_contact_stats").select("client_id, last_inbound_at, last_outbound_at"),
+    db.from("message_auto_settings").select("enabled, per_visit, per_day").maybeSingle(),
+    db.from("message_auto_clients").select("client_id, auto_on, last_inbound_at, last_outbound_at"),
+    readAllRows(
+      (from, to, withCount) =>
+        db
+          .from("client_message_summaries")
+          .select("id, client_id, mood, headline, next_move, waiting_questions, our_promises, source, created_at", { count: withCount ? "exact" : undefined })
+          .gte("created_at", since)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to),
+      5000,
+    ),
+  ]);
+  const ready = !settings.error && !auto.error;
+  const confirmed = new Set(((links.data ?? []) as { client_id: string }[]).map((r) => r.client_id));
+  type Times = { client_id: string; last_inbound_at: string | null; last_outbound_at: string | null };
+  const statsBy = new Map(((stats.data ?? []) as Times[]).map((r) => [r.client_id, r]));
+  const autoBy = new Map(((auto.error ? [] : auto.data ?? []) as (Times & { auto_on: boolean })[]).map((r) => [r.client_id, r]));
+  // The newer of the two copies of each time (daily sync vs. the hourly check).
+  const newer = (a: string | null | undefined, b: string | null | undefined) => (!a ? b ?? null : !b ? a : Date.parse(a) >= Date.parse(b) ? a : b);
+  type SumRow = { client_id: string; mood: string; headline: string; next_move: string; waiting_questions: string[] | null; our_promises: string[] | null; source?: string; created_at: string };
+  // Before 0049 the "source" column doesn't exist; read again without it.
+  let sumRows = (summaries.error ? [] : summaries.data ?? []) as SumRow[];
+  if (summaries.error) {
+    const retry = await db
+      .from("client_message_summaries")
+      .select("client_id, mood, headline, next_move, waiting_questions, our_promises, created_at")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    sumRows = (retry.error ? [] : retry.data ?? []) as SumRow[];
+  }
+  const sumsBy = new Map<string, SumRow[]>();
+  for (const r of sumRows) sumsBy.set(r.client_id, [...(sumsBy.get(r.client_id) ?? []), r]);
+  const inputs: PulseInput[] = roster
+    .filter((c) => c.dbId && confirmed.has(c.dbId) && (c.status === "active" || c.status === "paused"))
+    .map((c) => {
+      const s = statsBy.get(c.dbId!);
+      const a = autoBy.get(c.dbId!);
+      return {
+        slug: c.id,
+        name: c.name,
+        autoOn: Boolean(a?.auto_on),
+        times: { lastInboundAt: newer(s?.last_inbound_at, a?.last_inbound_at), lastOutboundAt: newer(s?.last_outbound_at, a?.last_outbound_at) },
+        summaries: (sumsBy.get(c.dbId!) ?? []).map((r) => ({
+          mood: r.mood,
+          headline: r.headline,
+          nextMove: r.next_move,
+          waitingQuestions: r.waiting_questions ?? [],
+          ourPromises: r.our_promises ?? [],
+          createdAt: r.created_at,
+        })),
+      };
+    });
+  const dayAgo = Date.now() - 86_400_000;
+  return {
+    ready,
+    isOwner: me.role === "owner",
+    settings: settings.data ? { enabled: Boolean(settings.data.enabled), perVisit: Number(settings.data.per_visit), perDay: Number(settings.data.per_day) } : null,
+    rows: buildPulse(inputs, new Date()),
+    autoToday: sumRows.filter((r) => r.source === "auto" && Date.parse(r.created_at) >= dayAgo).length,
   };
 }
 

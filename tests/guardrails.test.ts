@@ -408,6 +408,60 @@ describe("GoHighLevel read-only (Phase 3)", () => {
     expect(body).toMatch(/confirmedClientContact\(/);
   });
 
+  // Client Pulse (0049, approved 2026-12-10): the automatic path uses the same door.
+  const actionsSrc = readFileSync(join(ROOT, "src/app/actions.ts"), "utf8");
+  const fnBody = (sig: string) => {
+    const start = actionsSrc.indexOf(sig);
+    return start < 0 ? "" : actionsSrc.slice(start, actionsSrc.indexOf("\n}\n", start));
+  };
+
+  it("message text is read in exactly one place, which takes a confirmed contact and saves nothing", () => {
+    const calls = [...actionsSrc.matchAll(/readClientMessageText\(/g)].length;
+    expect(calls).toBe(1);
+    const helper = fnBody("async function summarizeClient(");
+    expect(helper).toMatch(/contact: ConfirmedClientContact/);
+    expect(helper).toMatch(/readClientMessageText\(p\.contact\)/);
+    expect(helper).not.toMatch(/console\./);
+    expect(helper).not.toMatch(/\.(insert|upsert|update)\(/);
+    // It returns the checked summary and the cost, never the lines or the snapshot.
+    for (const ret of helper.match(/return \{[\s\S]*?\};/g) ?? []) expect(ret).not.toMatch(/\b(lines|snap\.data)\b/);
+  });
+
+  it("a saved summary row holds summary lines only", () => {
+    const row = fnBody("function summaryRow(");
+    const keys = [...row.matchAll(/^\s{4}([a-z_]+):/gm)].map((m) => m[1]).sort();
+    expect(keys).toEqual(["channels", "client_id", "headline", "message_count", "mood", "next_move", "open_asks", "our_promises", "period_end", "period_start", "waiting_questions"]);
+  });
+
+  it("automatic summaries: owner or manager only, confirmed contacts only, caps, and nothing but codes logged", () => {
+    const auto = fnBody("export async function autoMessageSummaries(");
+    expect(auto).toMatch(/me\.role !== "owner" && me\.role !== "manager"/);
+    expect(auto).toMatch(/PULSE_RULES\.budgetStopPct/);
+    expect(auto).toMatch(/\.eq\("status", "confirmed"\)/);
+    expect(auto).toMatch(/confirmedClientContact\(clientId, mine\)/);
+    expect(auto).toMatch(/\.lte\("checked_at", cutoff\)/); // one visit claims each client per hour
+    expect(auto).toMatch(/PULSE_RULES\.visitSeconds/);
+    expect(auto).toMatch(/summaryRow\(clientId, out\.summary, "auto"\)/);
+    // Inserts go only to the summaries table; updates only to the check record.
+    const inserts = [...auto.matchAll(/from\("([a-z_]+)"\)\.insert\(/g)].map((m) => m[1]);
+    expect(inserts).toEqual(["client_message_summaries"]);
+    const updated = [...auto.matchAll(/from\("([a-z_]+)"\)\s*\.update\(/g)].map((m) => m[1]);
+    expect(new Set(updated)).toEqual(new Set(["message_auto_clients"]));
+    for (const log of auto.match(/console\.[a-z]+\([^;]*\);/g) ?? []) expect(log).toMatch(/error\.code/);
+  });
+
+  it("only the owner switches automatic summaries", () => {
+    for (const sig of ["export async function setMessageAutoSettings(", "export async function setClientMessageAuto("]) {
+      expect(fnBody(sig)).toMatch(/me\.role !== "owner"\) return/);
+    }
+  });
+
+  it("only owner and manager pages start the catch-up", () => {
+    const callers = contents.filter(({ file, text }) => file.startsWith("src/app/(app)") && /autoMessageSummaries\(\)/.test(text)).map(({ file }) => file).sort();
+    expect(callers).toEqual(["src/app/(app)/clients/page.tsx", "src/app/(app)/page.tsx"]);
+    for (const f of callers) expect(readFileSync(join(ROOT, f), "utf8")).toMatch(/role === "owner" \|\| (me|member)\?\.role === "manager"/);
+  });
+
   it("no GoHighLevel SDK or write-capable package is installed", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
     expect(Object.keys(pkg.dependencies ?? {}).filter((d) => /highlevel|leadconnector|ghl/i.test(d))).toEqual([]);

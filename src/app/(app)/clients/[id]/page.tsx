@@ -486,6 +486,7 @@ export default async function ClientPage({ params }: Props) {
           database returns saved summaries to nobody else. */}
       {messages && c.dbId && (
         <>
+          <div id="messages" className="scroll-mt-16" />
           <SectionTitle>Recent messages</SectionTitle>
           <ClientMessagesCard slug={c.id} confirmed={messages.confirmed} ready={messages.ready} disabled={!canUseAi || ai.level === "blocked"} saved={messages.rows} />
         </>

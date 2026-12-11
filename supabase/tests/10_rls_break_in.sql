@@ -3914,6 +3914,136 @@ commit;
 select test.expect($$select * from public.client_message_summaries where client_id = '00000000-0000-0000-0000-0000000048c1'$$, 0, 'its summaries went with it');
 
 -- ---------------------------------------------------------------------------
+-- 7cq. Client Pulse, automatic summaries (0049), all fictional: only the owner switches
+--      them on (overall and per client); managers record checks; the database refuses an
+--      automatic summary when switched off, within the hour, or past the daily cap;
+--      developers, sales, VAs and strangers see nothing; Delete forever takes the rows.
+--      49c1 / 49c2 = fictional clients.
+-- ---------------------------------------------------------------------------
+insert into public.clients (id, slug, name, start_date, status) values
+  ('00000000-0000-0000-0000-0000000049c1', 'pulse-one-co', 'Pulse One Co (fictional)', '2026-06-01', 'active'),
+  ('00000000-0000-0000-0000-0000000049c2', 'pulse-two-co', 'Pulse Two Co (fictional)', '2026-06-01', 'active');
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$select * from public.message_auto_settings where not enabled$$, 1, 'automatic summaries start switched off, and managers can see that');
+select test.expect($$update public.message_auto_settings set enabled = true, updated_by = '00000000-0000-0000-0000-0000000000a2'$$, 0, 'a manager cannot switch automatic summaries on');
+select test.expect($$insert into public.message_auto_clients (client_id, auto_on) values ('00000000-0000-0000-0000-0000000049c1', true)$$, -1, 'a manager cannot switch a client on');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c1', current_date - 1, current_date, 3, '{text}', 'happy', 'All good (test)', 'Send the report (test)', 'auto')$$, -1, 'no automatic summary while they are switched off');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.message_auto_settings set enabled = true, updated_by = '00000000-0000-0000-0000-0000000000a2'$$, -1, 'the owner cannot record the change in someone else''s name');
+select test.expect($$update public.message_auto_settings set per_day = 500, updated_by = '00000000-0000-0000-0000-0000000000a1'$$, -2, 'the daily cap has a ceiling');
+select test.expect($$update public.message_auto_settings set enabled = true, updated_by = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'the owner switches automatic summaries on');
+select test.expect($$insert into public.message_auto_clients (client_id, auto_on) values ('00000000-0000-0000-0000-0000000049c1', true)$$, 1, 'the owner switches a client on');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$update public.message_auto_clients set auto_on = false where client_id = '00000000-0000-0000-0000-0000000049c1'$$, -1, 'a manager cannot switch a client off');
+select test.expect($$update public.message_auto_clients set checked_at = now(), last_inbound_at = now() + interval '3 days' where client_id = '00000000-0000-0000-0000-0000000049c1'$$, 1, 'a manager records a check');
+select test.expect($$select * from public.message_auto_clients where client_id = '00000000-0000-0000-0000-0000000049c1' and last_inbound_at <= now() and auto_on$$, 1, 'times in the future are capped at now, and the switch stays on');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c1', current_date - 1, current_date, 3, '{text}', 'happy', 'All good (test)', 'Send the report (test)', 'auto')$$, 1, 'a manager''s visit saves an automatic summary for a switched-on client');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c1', current_date - 1, current_date, 3, '{text}', 'happy', 'Again (test)', 'Again (test)', 'auto')$$, -2, 'not twice within the hour');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move)
+  values ('00000000-0000-0000-0000-0000000049c1', current_date - 1, current_date, 3, '{text}', 'happy', 'Read by hand (test)', 'Call them (test)')$$, 1, 'reading by hand still works any time');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c2', current_date - 1, current_date, 3, '{text}', 'happy', 'All good (test)', 'Send the report (test)', 'auto')$$, -1, 'no automatic summary for a client the owner did not switch on');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c1', current_date - 1, current_date, 3, '{text}', 'happy', 'x (test)', 'y (test)', 'robot')$$, -2, 'only manual or auto');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$insert into public.message_auto_clients (client_id, auto_on) values ('00000000-0000-0000-0000-0000000049c2', true)$$, 1, 'the owner switches a second client on');
+select test.expect($$update public.message_auto_settings set per_day = 1, updated_by = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'the owner lowers the daily cap to 1');
+select test.expect($$insert into public.client_message_summaries (client_id, period_start, period_end, message_count, channels, mood, headline, next_move, source)
+  values ('00000000-0000-0000-0000-0000000049c2', current_date - 1, current_date, 3, '{text}', 'happy', 'All good (test)', 'Send the report (test)', 'auto')$$, -2, 'the daily cap stops the next automatic summary');
+select test.expect($$update public.message_auto_settings set enabled = false, per_day = 60, updated_by = '00000000-0000-0000-0000-0000000000a1'$$, 1, 'the owner switches them off again');
+select test.expect($$update public.message_auto_clients set auto_on = false where client_id = '00000000-0000-0000-0000-0000000049c2'$$, 1, 'the owner switches a client off');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect($$select * from public.message_auto_clients$$, 0, 'the owner without two-factor reads no switches');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect($$select * from public.message_auto_settings$$, 0, 'a developer reads no settings');
+select test.expect($$select * from public.message_auto_clients$$, 0, 'a developer reads no client switches');
+select test.expect($$update public.message_auto_clients set checked_at = now()$$, 0, 'a developer records no checks');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$select * from public.message_auto_clients$$, 0, 'sales reads no client switches');
+select test.expect($$update public.message_auto_settings set enabled = true, updated_by = '00000000-0000-0000-0000-0000000000a6'$$, 0, 'sales cannot switch them on');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect($$select * from public.message_auto_clients$$, 0, 'a VA reads no client switches');
+select test.expect($$update public.message_auto_clients set checked_at = now()$$, 0, 'a VA records no checks');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a4","aal":"aal2"}';
+select test.expect($$select * from public.message_auto_settings$$, 0, 'someone not on the team reads no settings');
+commit;
+
+begin;
+set local role anon;
+select test.expect($$select * from public.message_auto_clients$$, -1, 'signed-out visitors are refused the switches');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$delete from public.message_auto_clients$$, -1, 'nobody deletes switches from the app');
+commit;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name in ('message_auto_clients', 'message_auto_settings')
+      and column_name ~* '(body|text|message|transcript|phone|email)'
+  ) then
+    raise exception 'FAILED: an automatic-summary table has a column that could hold message text or contact details';
+  end if;
+  raise notice 'ok: automatic-summary tables hold switches and times only';
+end;
+$$;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$update public.clients set trashed_at = now() where id = '00000000-0000-0000-0000-0000000049c1'$$, 1, 'owner moves a Pulse client to Trash');
+commit;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$delete from public.clients where id = '00000000-0000-0000-0000-0000000049c1'$$, 1, 'owner deletes the Pulse client forever');
+commit;
+select test.expect($$select * from public.message_auto_clients where client_id = '00000000-0000-0000-0000-0000000049c1'$$, 0, 'its switch went with it');
+select test.expect($$select * from public.client_message_summaries where client_id = '00000000-0000-0000-0000-0000000049c1'$$, 0, 'and its automatic summaries too');
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$
