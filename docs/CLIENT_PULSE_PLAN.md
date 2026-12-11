@@ -1,6 +1,6 @@
 # Plan: Client Pulse, automatic message summaries (phase M2)
 
-Status: **Step 1 approved by the owner 2026-12-10 and built on branch `docs/client-pulse-plan` (not merged, not deployed). Migration `0049` written, not run.** Step 2 (true hourly timer) and M3 (call transcripts) still need approval.
+Status: **Step 1 approved by the owner 2026-12-10 and built on branch `docs/client-pulse-plan` (not merged, not deployed). Migration `0049` run on live 2026-12-11.** Step 2 (true hourly timer) and M3 (call transcripts) still need approval.
 
 Built as planned, with these choices (owner can change them):
 - Automatic summaries are **off** until the owner switches them on (Clients → Client Pulse → owner settings) and switches on each client ("Auto on"). Suggested start: 2–3 pilot clients.
