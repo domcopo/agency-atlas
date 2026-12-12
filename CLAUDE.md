@@ -50,6 +50,7 @@ Internal, mobile-first command center (Next.js 16 + Supabase Pro, hosted on Verc
 |---|---|
 | Setup: database, GHL, AI, hosting, call/message times | `docs/PHASE2_SETUP.md` … `docs/PHASE6_SETUP.md` |
 | Team logins and roles; Team page (Account → Team, owner only: invite, Waiting/Joined, send again, cancel, team list with two-factor status, change role, remove; work profile automatic for developers/managers; removed people come back with their work profile via `former_members`; `0044`, `0045`; invite link `/auth/confirm` → `/welcome` → `/mfa`; a login joins only once confirmed) | `docs/TEAM_ACCESS.md`, `docs/TEAM_INVITES_PLAN.md`, `src/lib/team.ts`, `src/lib/supabase/admin.ts` |
+| Usage tracking (owner only: which area each team member opens, never addresses or anything typed; `logUsage` from `UsageTracker` in the app shell, off in a preview; Account → Usage `/account/usage`, last 30 days; `0050`, insert-only, one row per person + area per 10 minutes) | `docs/USAGE_TRACKING_PLAN.md`, `src/lib/usage.ts` |
 | Health scores, priorities, risk alerts, Mission Control | `docs/ATLAS_OS_PLAN.md`, `src/lib/ops.ts` |
 | Work orders (board, details, comments, notices) | `docs/WORK_ORDERS_V2_PLAN.md` |
 | Smart add (type, talk, screenshots, PDF; Our agency) | `docs/SMART_ADD_PLAN.md`, `docs/PDF_AND_AGENCY_PLAN.md` |

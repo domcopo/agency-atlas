@@ -123,6 +123,7 @@ import { blockSignIn, deleteUnacceptedInvitee, sendTeamInvite } from "@/lib/supa
 import { asInviteRole, asStaffJob, cleanEmail, cleanName, inviteSendProblem, needsStaff, passwordProblem, pickWorkProfile, ROLE_LABELS, TEAM_RULES } from "@/lib/team";
 import { WELCOME_COOKIE } from "@/lib/welcome";
 import { readAllRows } from "@/lib/paging";
+import { asUsageFeature } from "@/lib/usage";
 
 const SERVICES = ["SEO", "Ads", "Website"] as const;
 
@@ -5969,4 +5970,26 @@ export async function setClientMessageAuto(_prev: PulseState, form: FormData): P
   }
   revalidatePath("/clients", "layout");
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Usage tracking (0050, docs/USAGE_TRACKING_PLAN.md): owner-only "who uses which area".
+// ---------------------------------------------------------------------------
+
+/**
+ * Anyone on the team: record that you opened one AREA of Atlas (one word from USAGE_FEATURES,
+ * never an address, id or anything typed). Called by UsageTracker in the app shell, which
+ * doesn't call it while previewing (the lock below refuses then anyway). The database records
+ * the same person + area at most once every 10 minutes and quietly skips repeats. Nothing is
+ * returned, refreshed or sent anywhere else. Before 0050 it does nothing.
+ */
+export async function logUsage(feature: string): Promise<void> {
+  await notWhilePreviewing();
+  const name = asUsageFeature(feature);
+  if (!name || !isDatabaseConfigured()) return;
+  const me = await getCurrentMember();
+  if (!me) return;
+  const db = await createDatabaseClient();
+  const { error } = await db.from("usage_events").insert({ feature: name });
+  if (error && !MISSING_TABLE.has(error.code ?? "")) console.warn(`Usage not recorded: ${error.code}`);
 }

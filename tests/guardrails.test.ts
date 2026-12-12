@@ -1723,3 +1723,102 @@ describe("team page (0044 + 0045): invites, resend/cancel, role changes and remo
     expect(sql).not.toMatch(/to\s+[^;]*\banon\b/);
   });
 });
+
+describe("usage tracking (0050): owner-only, one word per visit, insert only", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
+  const slash = (f: string) => f.replace(/\\/g, "/");
+  const actions = read("src/app/actions.ts");
+  const ds = read("src/lib/data-source.ts");
+  const sql = read("supabase/migrations/0050_usage_events.sql").replace(/--.*$/gm, "");
+  const PAGE = "src/app/(app)/account/usage/page.tsx";
+  const TRACKER = "src/components/shell/UsageTracker.tsx";
+  const body = (text: string, start: string, endMark = "\n}\n") => {
+    const i = text.indexOf(start);
+    expect(i, `${start} must exist`).toBeGreaterThanOrEqual(0);
+    const end = text.indexOf(endMark, i);
+    expect(end, `${start} must end`).toBeGreaterThan(i);
+    return text.slice(i, end);
+  };
+
+  it("only logUsage writes usage_events, and only inserts one checked word", () => {
+    const fn = body(actions, "export async function logUsage(feature: string)");
+    expect(fn).toMatch(/^export async function logUsage\(feature: string\): Promise<void> \{\n\s+await notWhilePreviewing\(\);/);
+    expect(fn).toMatch(/const name = asUsageFeature\(feature\);\n\s+if \(!name \|\| !isDatabaseConfigured\(\)\) return;/);
+    expect(fn).toMatch(/const me = await getCurrentMember\(\);\n\s+if \(!me\) return;/);
+    expect([...actions.matchAll(/usage_events/g)].length).toBe(1);
+    expect(fn).toContain('await db.from("usage_events").insert({ feature: name });');
+    expect(fn).not.toMatch(/revalidatePath|redirect\(|askAi|@\/lib\/ghl|owner_summary|cookies\(\)/);
+    // No other file in the app writes it in any way.
+    const hits = contents.filter(({ text }) => /usage_events["'`]\s*\)\s*\.(insert|update|upsert|delete)\(/.test(text)).map(({ file }) => slash(file));
+    expect(hits).toEqual(["src/app/actions.ts"]);
+  });
+
+  it("the word comes from the fixed list, which matches the database's own check", async () => {
+    const { USAGE_FEATURES, usageFeature, asUsageFeature } = await import("@/lib/usage");
+    expect([...USAGE_FEATURES]).toEqual(["home", "clients", "work", "sales", "audits", "growth", "kit", "notifications", "account", "billing", "trash", "safety"]);
+    const dbList = /feature\s+text not null check \(feature in \(([^)]*)\)\)/.exec(sql)?.[1];
+    expect(dbList, "0050 must list the features in a check rule").toBeDefined();
+    expect([...(dbList ?? "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1])).toEqual([...USAGE_FEATURES]);
+    expect(usageFeature("/clients/some-client-slug?view=pipeline")).toBe("clients");
+    expect(usageFeature("/login")).toBeNull();
+    expect(asUsageFeature("/clients/some-client-slug")).toBeNull();
+    // The tracker sends only that word, worked out from the path; nothing typed, no ids.
+    const tracker = read(TRACKER);
+    expect(tracker).toMatch(/const feature = usageFeature\(pathname\);/);
+    expect([...tracker.matchAll(/logUsage\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["feature"]);
+    expect(tracker).not.toMatch(/useSearchParams|document\.|localStorage|sessionStorage|fetch\(/);
+    const layout = read("src/app/(app)/layout.tsx");
+    expect(layout).toContain("{member && <UsageTracker off={Boolean(viewer?.preview)} />}");
+    expect(tracker).toMatch(/if \(off\) return;/);
+  });
+
+  it("only the owner's Usage page reads it, through data-source with an owner check", () => {
+    const readers = contents.filter(({ text }) => /["'`]usage_events["'`]/.test(text)).map(({ file }) => slash(file)).sort();
+    expect(readers).toEqual(["src/app/actions.ts", "src/lib/data-source.ts"]);
+    expect([...ds.matchAll(/usage_events/g)].length).toBe(1);
+    const getter = body(ds, "export const getUsage = cache(", "\n});");
+    expect(getter).toMatch(/if \(!me \|\| me\.role !== "owner"\) return null;/);
+    expect(getter).toContain('.from("usage_events")');
+    const users = contents.filter(({ text }) => /\bgetUsage\b/.test(text)).map(({ file }) => slash(file)).sort();
+    expect(users).toEqual([PAGE, "src/lib/data-source.ts"].sort());
+    expect(read(PAGE)).toMatch(/const usage = await getUsage\(\);\n\s+if \(!usage\) \{/);
+    // The Account link shows for the owner only.
+    const account = read("src/app/(app)/account/page.tsx");
+    const ownerStart = account.indexOf('{me.role === "owner" && (');
+    const ownerEnd = account.indexOf("<SectionTitle>Change password</SectionTitle>");
+    expect(ownerStart, "the owner-only block on Account").toBeGreaterThanOrEqual(0);
+    expect(ownerEnd).toBeGreaterThan(ownerStart);
+    const ownerBlock = account.slice(ownerStart, ownerEnd);
+    expect(ownerBlock).toContain('href="/account/usage"');
+    expect([...account.matchAll(/\/account\/usage/g)].length).toBe(1);
+  });
+
+  it("nothing else imports the usage module or sends usage anywhere (AI, GoHighLevel, owner summary)", () => {
+    const importers = contents.filter(({ text }) => /from ["']@\/lib\/usage["']/.test(text)).map(({ file }) => slash(file)).sort();
+    expect(importers).toEqual(["src/app/actions.ts", PAGE, TRACKER, "src/lib/data-source.ts"].sort());
+    const sensitive = contents.filter(({ file }) => /^src\/lib\/(ai|ghl)\/|^src\/lib\/owner-summary|^src\/app\/api\//.test(slash(file)));
+    expect(sensitive.length).toBeGreaterThan(0);
+    expect(sensitive.filter(({ text }) => /usage_events|getUsage|@\/lib\/usage["']|logUsage/.test(text)).map(({ file }) => slash(file))).toEqual([]);
+  });
+
+  it("0050: RLS, two-factor, insert own rows only, owner-only select, no update or delete, nothing for anon", () => {
+    expect(sql).toMatch(/alter table public\.usage_events enable row level security;/);
+    expect(sql).toMatch(/create policy usage_events_requires_2fa on public\.usage_events as restrictive for all to authenticated\s+using \(\(select auth\.jwt\(\) ->> 'aal'\) = 'aal2'\) with check \(\(select auth\.jwt\(\) ->> 'aal'\) = 'aal2'\);/);
+    expect(sql).toMatch(/create policy usage_events_read on public\.usage_events for select to authenticated\s+using \(\(select private\.my_role\(\)\) = 'owner'\);/);
+    expect(sql).toMatch(/create policy usage_events_add on public\.usage_events for insert to authenticated\s+with check \(\(select private\.my_role\(\)\) is not null and user_id = \(select auth\.uid\(\)\)\);/);
+    expect([...sql.matchAll(/create policy (\w+)/g)].map((m) => m[1]).sort()).toEqual(["usage_events_add", "usage_events_read", "usage_events_requires_2fa"]);
+    expect([...sql.matchAll(/grant ([^;]*) on public\.usage_events to ([^;]*);/g)].map((m) => `${m[1]} -> ${m[2]}`)).toEqual(["select -> authenticated", "insert (feature) -> authenticated"]);
+    expect(sql).toMatch(/revoke all on public\.usage_events from public, anon, authenticated;/);
+    expect(sql).not.toMatch(/grant [^;]*(update|delete)[^;]*usage_events/i);
+    expect(sql).not.toMatch(/grant [^;]* to [^;]*\banon\b/);
+    // The person and the time come from the database, never from the app.
+    expect(sql).toMatch(/new\.user_id := auth\.uid\(\);\n\s+new\.created_at := now\(\);/);
+    expect(sql).toMatch(/u\.created_at > now\(\) - interval '10 minutes'/);
+    expect(sql).toMatch(/create index usage_events_created_idx on public\.usage_events \(created_at\);/);
+    expect(sql).toMatch(/create index usage_events_user_created_idx on public\.usage_events \(user_id, created_at\);/);
+    // Columns: who, which area, when. Nothing else.
+    const table = /create table public\.usage_events \(([\s\S]*?)\n\);/.exec(sql)?.[1];
+    expect(table, "0050 must create usage_events").toBeDefined();
+    expect([...(table ?? "").matchAll(/^\s{2}([a-z_]+)\s/gm)].map((m) => m[1])).toEqual(["id", "user_id", "feature", "created_at"]);
+  });
+});

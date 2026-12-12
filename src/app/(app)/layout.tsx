@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { BottomNav } from "@/components/shell/BottomNav";
 import { PreviewBanner } from "@/components/shell/PreviewBanner";
 import { SideNav } from "@/components/shell/SideNav";
+import { UsageTracker } from "@/components/shell/UsageTracker";
 import { WorkOrdersButton } from "@/components/shell/WorkOrdersButton";
 import Link from "next/link";
 import { NoticePill } from "@/components/shell/NoticePill";
@@ -94,6 +95,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       {/* Computers: bottom-right corner (main has extra bottom space so nothing ends up under it). */}
       {!toadOff && <BizToad variant="corner" initialMode={toadMode} links={toadLinks} ask={toadAsk} note={toadNote} />}
       <BottomNav hints={hints} mode={mode} />
+      {/* Owner-only usage tracking (0050): which area was opened, never the address. Off in a preview. */}
+      {member && <UsageTracker off={Boolean(viewer?.preview)} />}
     </>
   );
 }
