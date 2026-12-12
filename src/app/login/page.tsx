@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { SignInForm } from "@/components/cards/SignInForm";
 import { BrandLogo } from "@/components/shell/BrandLogo";
+import { FrameSignInHelp } from "@/components/shell/FrameSignInHelp";
 import { usesDatabase } from "@/lib/data-source";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -27,6 +28,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           </p>
         )}
         <SignInForm />
+        <FrameSignInHelp />
       </div>
     </main>
   );

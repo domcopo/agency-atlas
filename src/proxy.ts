@@ -6,7 +6,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { PREVIEW_COOKIE, previewAllows } from "@/lib/preview";
-import { COOKIE_OPTIONS, databaseSettings } from "@/lib/supabase/server";
+import { AUTH_COOKIE_OPTIONS, databaseSettings } from "@/lib/supabase/server";
 
 /**
  * The ONE address that skips the sign-in redirect: the owner's dashboard read. It has
@@ -22,7 +22,7 @@ export async function proxy(request: NextRequest) {
 
   let response = NextResponse.next({ request });
   const db = createServerClient(s.url, s.key, {
-    cookieOptions: COOKIE_OPTIONS,
+    cookieOptions: AUTH_COOKIE_OPTIONS,
     cookies: {
       getAll() {
         return request.cookies.getAll();

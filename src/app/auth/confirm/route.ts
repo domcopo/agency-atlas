@@ -6,6 +6,7 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { notAPageVisit } from "@/lib/same-origin";
 import { COOKIE_OPTIONS, createDatabaseClient, isDatabaseConfigured } from "@/lib/supabase/server";
 import { WELCOME_COOKIE, WELCOME_MINUTES } from "@/lib/welcome";
 
@@ -15,6 +16,10 @@ const TOKEN_HASH = /^[A-Za-z0-9_-]{1,200}$/;
 
 export async function GET(request: Request): Promise<Response> {
   if (!isDatabaseConfigured()) redirect("/");
+  // Opened from an email, so there is no Origin to check (docs/GHL_EMBED_PLAN.md). Only a
+  // person opening the link in a tab counts; another site's image, fetch or frame is turned
+  // away before the one-time token is used.
+  if (notAPageVisit(request)) redirect("/login?link=bad");
   const params = new URL(request.url).searchParams;
   const tokenHash = params.get("token_hash") ?? "";
   if (params.get("type") !== "invite" || !TOKEN_HASH.test(tokenHash)) redirect("/login?link=bad");

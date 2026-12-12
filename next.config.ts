@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { configuredFrameAncestors } from "./src/lib/frame-ancestors";
 
 const isDev = process.env.NODE_ENV !== "production";
 
@@ -18,7 +19,9 @@ const contentSecurityPolicy = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'none'",
+  // Only Atlas itself and HighLevel's app (exact addresses) may show Atlas in a frame, so it
+  // can open as a HighLevel Custom Page. See src/lib/frame-ancestors.ts.
+  configuredFrameAncestors(),
   "manifest-src 'self'",
   "worker-src 'none'", // no service worker = nothing private cached offline
 ].join("; ");
@@ -26,7 +29,8 @@ const contentSecurityPolicy = [
 const securityHeaders = [
   { key: "Content-Security-Policy", value: contentSecurityPolicy },
   { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "X-Frame-Options", value: "DENY" },
+  // No X-Frame-Options: it can't list HighLevel, and DENY would block the Custom Page.
+  // The CSP frame-ancestors line above does that job (every current browser obeys it).
   { key: "Referrer-Policy", value: "no-referrer" },
   {
     key: "Permissions-Policy",

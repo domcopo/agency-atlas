@@ -53,9 +53,17 @@ describe("Phase 1 guardrails", () => {
   // read-only module. It is checked line by line in "GoHighLevel read-only" below.
   const GHL_MODULE = "src/lib/ghl/client.ts";
 
-  it("only the read-only GoHighLevel module references GoHighLevel API hosts", () => {
-    const hits = findMatches([/leadconnectorhq\.com/i, /gohighlevel\.com/i, /msgsndr\.com/i]);
-    expect(hits.filter((h) => !h.startsWith(`${GHL_MODULE}:`))).toEqual([]);
+  // HighLevel Custom Page (2026-12-12, docs/GHL_EMBED_PLAN.md): the frame-ancestors list names
+  // HighLevel's two app addresses so the browser lets HighLevel show Atlas in a frame. It makes
+  // no calls; "HighLevel Custom Page" below pins its exact addresses.
+  const FRAME_MODULE = "src/lib/frame-ancestors.ts";
+
+  it("only the read-only GoHighLevel module references GoHighLevel API hosts (the frame-ancestors list names the app pages only)", () => {
+    const hits = findMatches([/leadconnectorhq\.com/i, /gohighlevel\.com/i, /msgsndr\.com/i]).map((h) => h.replace(/\\/g, "/"));
+    expect(hits.filter((h) => !h.startsWith(`${GHL_MODULE}:`) && !h.startsWith(`${FRAME_MODULE}:`))).toEqual([]);
+    const frame = readFileSync(join(ROOT, FRAME_MODULE), "utf8");
+    // Every HighLevel address in that file is one of the two exact app pages.
+    expect([...new Set(frame.match(/[a-z0-9.*-]*(?:gohighlevel|leadconnectorhq|msgsndr)\.com[^\s"'`]*/gi))].sort()).toEqual(["app.gohighlevel.com", "app.leadconnectorhq.com"]);
   });
 
   // Approved exception (owner, 2026-11-25, docs/AUDIT_RUN_PLAN.md): the DataForSEO module may
@@ -316,8 +324,11 @@ describe("GoHighLevel read-only (Phase 3)", () => {
   const ghl = readFileSync(join(ROOT, GHL_MODULE), "utf8");
 
   it("only the GoHighLevel module reads the GHL settings", () => {
-    const readers = contents.filter(({ text }) => /process\.env\.GHL_/.test(text)).map(({ file }) => file);
-    expect(readers).toEqual([GHL_MODULE]);
+    const readers = contents.filter(({ text }) => /process\.env\.GHL_/.test(text)).map(({ file }) => file.replace(/\\/g, "/")).sort();
+    // + the frame-ancestors list (not a secret), which reads exactly one setting and nothing else.
+    expect(readers).toEqual(["src/lib/frame-ancestors.ts", GHL_MODULE]);
+    const frame = readFileSync(join(ROOT, "src/lib/frame-ancestors.ts"), "utf8");
+    expect([...frame.matchAll(/process\.env\.([A-Z0-9_]+)/g)].map((m) => m[1])).toEqual(["GHL_FRAME_ANCESTORS"]);
   });
 
   it("GHL settings are never exposed to the browser", () => {
@@ -764,6 +775,9 @@ describe("preview as developer: look only, narrows, never grants", () => {
     expect(start).toMatch(/maxAge: PREVIEW_MINUTES \* 60/);
     const opts = readFileSync(join(ROOT, "src/lib/supabase/server.ts"), "utf8");
     expect(opts).toMatch(/COOKIE_OPTIONS = \{ httpOnly: true/);
+    // HighLevel Custom Page (docs/GHL_EMBED_PLAN.md): exact cookie rules, hosted vs this computer.
+    expect(opts).toContain('export const COOKIE_OPTIONS = { httpOnly: true, path: "/", ...(HOSTED ? { sameSite: "none" as const, secure: true, partitioned: true } : { sameSite: "lax" as const, secure: false }) };');
+    expect(opts).toContain('const HOSTED = process.env.VERCEL === "1";');
   });
 
   it("the preview is re-checked on every request (owner/manager + real person), and signing out ends it", () => {
@@ -771,7 +785,7 @@ describe("preview as developer: look only, narrows, never grants", () => {
     const getter = ds.slice(ds.indexOf("export const getPreview"), ds.indexOf("export interface DeveloperViewer"));
     expect(getter).toMatch(/canPreview\(me\.role\)/);
     expect(getter).toMatch(/members\.find\(/);
-    expect(actions.slice(actions.indexOf("export async function signOut"), actions.indexOf("export async function signOut") + 200)).toMatch(/cookies\(\)\)\.delete\(PREVIEW_COOKIE\)/);
+    expect(actions.slice(actions.indexOf("export async function signOut"), actions.indexOf("export async function signOut") + 200)).toMatch(/cookies\(\)\)\.delete\(\{ name: PREVIEW_COOKIE, \.\.\.COOKIE_OPTIONS \}\)/);
   });
 
   it("while previewing, only Home, Work and Kit open (proxy), and the preview cookie is never public", () => {
@@ -1672,7 +1686,7 @@ describe("team page (0044 + 0045): invites, resend/cancel, role changes and remo
     const set = fn("setFirstPassword");
     expect(set).toMatch(/if \(!jar\.has\(WELCOME_COOKIE\)\) return \{ error:/);
     expect(set).toMatch(/if \(\(await getTwoFactorState\(\)\) === "enabled"\) return \{ error:/);
-    expect(set).toMatch(/jar\.delete\(WELCOME_COOKIE\);\n\s+redirect\("\/mfa"\);/);
+    expect(set).toMatch(/jar\.delete\(\{ name: WELCOME_COOKIE, \.\.\.COOKIE_OPTIONS \}\);\r?\n\s+redirect\("\/mfa"\);/);
     const page = read("src/app/welcome/page.tsx");
     expect(page).toMatch(/if \(!hasCookie \|\| \(await getTwoFactorStatus\(\)\) === "enabled"\) redirect\("\/mfa"\);/);
   });
@@ -1721,5 +1735,176 @@ describe("team page (0044 + 0045): invites, resend/cancel, role changes and remo
     expect(sql).toMatch(/insert into public\.former_members \(user_id, email, display_name, role, staff_id, removed_at, removed_by\)/);
     // Signed-out callers still get nothing.
     expect(sql).not.toMatch(/to\s+[^;]*\banon\b/);
+  });
+});
+
+describe("HighLevel Custom Page (2026-12-12, docs/GHL_EMBED_PLAN.md): framed by HighLevel only, cookies that work in its frame, every other header kept", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
+  const config = read("next.config.ts");
+
+  it("frame-ancestors is exactly Atlas + HighLevel's two app pages (+ checked extras), with no wildcard", async () => {
+    const { frameAncestorsDirective, BASE_FRAME_ANCESTORS } = await import("@/lib/frame-ancestors");
+    expect(frameAncestorsDirective(undefined)).toBe("frame-ancestors 'self' https://app.gohighlevel.com https://app.leadconnectorhq.com");
+    expect([...BASE_FRAME_ANCESTORS]).toEqual(["'self'", "https://app.gohighlevel.com", "https://app.leadconnectorhq.com"]);
+    for (const bad of ["*", "https://*.gohighlevel.com", "http://app.example.com", "'unsafe-inline'", "https://a.example.com;script-src", "https://a.example.com/path", "*.example.com", "https://example"]) {
+      expect(() => frameAncestorsDirective(bad), bad).toThrow(/GHL_FRAME_ANCESTORS/);
+    }
+    expect(config).toMatch(/import \{ configuredFrameAncestors \} from "\.\/src\/lib\/frame-ancestors";/);
+    expect(config).toMatch(/^ {2}configuredFrameAncestors\(\),$/m);
+    expect(config).not.toMatch(/["'`]frame-ancestors /); // the line comes only from the checked list
+    expect(read("src/lib/frame-ancestors.ts")).not.toMatch(/\bfetch\s*\(|import /);
+  });
+
+  it("X-Frame-Options is gone (it can't name HighLevel) and every other security header stays", () => {
+    expect(config).not.toMatch(/key: "X-Frame-Options"/);
+    for (const line of [
+      `"default-src 'self'"`,
+      `"style-src 'self' 'unsafe-inline'"`,
+      `"img-src 'self' data: blob:"`,
+      `"font-src 'self'"`,
+      "`connect-src 'self'${isDev ? \" ws: wss:\" : \"\"}`",
+      `"object-src 'none'"`,
+      `"base-uri 'self'"`,
+      `"form-action 'self'"`,
+      `"manifest-src 'self'"`,
+      `"worker-src 'none'"`,
+      `{ key: "Content-Security-Policy", value: contentSecurityPolicy }`,
+      `{ key: "X-Content-Type-Options", value: "nosniff" }`,
+      `{ key: "Referrer-Policy", value: "no-referrer" }`,
+      `value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"`,
+      `{ key: "X-Robots-Tag", value: "noindex, nofollow" }`,
+      `{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }`,
+      `poweredByHeader: false`,
+      `return [{ source: "/(.*)", headers: securityHeaders }];`,
+    ]) {
+      expect(config, line).toContain(line);
+    }
+  });
+
+  it("server actions still refuse other websites: no extra allowed origins", () => {
+    // With SameSite=None cookies, Next.js's Origin check on server actions is what stops
+    // another site from posting to Atlas. Never widen it.
+    expect(config).not.toMatch(/allowedOrigins/);
+    expect(findMatches([/allowedOrigins/])).toEqual([]);
+  });
+
+  it("sign-in cookies: httpOnly always; hosted = SameSite=None + Secure + Partitioned; own name; both Supabase clients use them", () => {
+    const server = read("src/lib/supabase/server.ts");
+    expect(server).toContain('export const AUTH_COOKIE_NAME = "atlas-auth";');
+    expect(server).toContain("export const AUTH_COOKIE_OPTIONS = { ...COOKIE_OPTIONS, name: AUTH_COOKIE_NAME };");
+    expect(server).toMatch(/return createServerClient\(s\.url, s\.key, \{\n\s+cookieOptions: AUTH_COOKIE_OPTIONS,/);
+    expect(read("src/proxy.ts")).toMatch(/createServerClient\(s\.url, s\.key, \{\n\s+cookieOptions: AUTH_COOKIE_OPTIONS,/);
+    // Atlas's own server cookies use the same rules, and are removed with them (Partitioned included).
+    const actions = read("src/app/actions.ts");
+    expect(actions).toContain("{ ...COOKIE_OPTIONS, maxAge: PREVIEW_MINUTES * 60 }");
+    expect(actions).toContain("{ ...COOKIE_OPTIONS, maxAge: 365 * 86_400 }");
+    expect(actions).not.toMatch(/\.delete\((PREVIEW_COOKIE|WELCOME_COOKIE|HOME_LAYOUT_COOKIE)\)/);
+    expect(read("src/app/auth/confirm/route.ts")).toContain("{ ...COOKIE_OPTIONS, maxAge: WELCOME_MINUTES * 60 }");
+  });
+
+  it("page-saved preferences use the shared helper, and nothing else writes document.cookie", () => {
+    const writers = contents.filter(({ text }) => /document\.cookie\s*=/.test(text)).map(({ file }) => file.replace(/\\/g, "/")).sort();
+    expect(writers).toEqual(["src/components/shell/FrameSignInHelp.tsx", "src/lib/pref-cookie.ts"]);
+    expect(read("src/components/shell/ThemeToggle.tsx")).toContain("savePrefCookie(THEME_COOKIE, next);");
+    expect(read("src/components/toad/BizToad.tsx")).toContain("savePrefCookie(TOAD_COOKIE, mode);");
+  });
+
+  it("Atlas never steers or reads the HighLevel page around it", () => {
+    expect(findMatches([/\btop\.location/, /\bparent\.location/, /\bopener\.location/, /\.postMessage\(/, /window\.open\(/])).toEqual([]);
+    const usesTop = contents.filter(({ text }) => /window\.top\b/.test(text)).map(({ file }) => file.replace(/\\/g, "/"));
+    expect(usesTop).toEqual(["src/components/shell/FrameSignInHelp.tsx"]);
+    expect(read("src/components/shell/FrameSignInHelp.tsx")).toMatch(/framed = window\.self !== window\.top;/);
+  });
+
+  it("the new-tab sign-in help is on the sign-in and two-factor pages; the two-factor gate is unchanged", () => {
+    expect(read("src/app/login/page.tsx")).toMatch(/<SignInForm \/>\n\s+<FrameSignInHelp \/>/);
+    expect(read("src/app/mfa/page.tsx")).toMatch(/<TwoFactorForm enabled=\{enabled\} \/>\n\s+<FrameSignInHelp \/>/);
+    const proxy = read("src/proxy.ts");
+    expect(proxy).toMatch(/const twoFactorDone = data\?\.claims\?\.aal === "aal2";/);
+    expect(proxy).toMatch(/if \(!twoFactorDone\) return onTwoFactor \|\| onWelcome \|\| onInviteLink \? response : redirectTo\("\/mfa"/);
+  });
+});
+
+describe("route handlers (2026-12-12): with SameSite=None cookies, anything that changes data checks its Origin or its own secret", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
+  const slash = (f: string) => f.replace(/\\/g, "/");
+  const METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
+  const WRITES = ["POST", "PUT", "PATCH", "DELETE"];
+  const routeFiles = walk(join(ROOT, "src"))
+    .map((f) => slash(relative(ROOT, f)))
+    .filter((f) => /(^|\/)route\.(ts|tsx|js|jsx|mjs)$/.test(f))
+    .sort();
+  const methodsOf = (text: string): string[] =>
+    [...text.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var)\s+([A-Z]+)\b/g)]
+      .map((m) => {
+        const name = m[1];
+        // The pattern always captures a name; if it ever doesn't, fail loudly instead of skipping the export.
+        if (name === undefined) throw new Error(`route export without a readable name: "${m[0]}"`);
+        return name;
+      })
+      .filter((n) => METHODS.includes(n))
+      .sort();
+
+  // Called from OUTSIDE Atlas, so they can't send Atlas's Origin; each keeps its own lock (pinned below).
+  //   /api/owner-summary: the owner's personal dashboard, Authorization: Bearer key (fingerprint, constant time).
+  //   /auth/confirm: the team invite email link, one-time token_hash checked by Supabase.
+  const OUTSIDE_CALLERS = ["src/app/api/owner-summary/route.ts", "src/app/auth/confirm/route.ts"];
+
+  it("lists every route handler and its methods (a new route must be added here on purpose)", () => {
+    expect(Object.fromEntries(routeFiles.map((f) => [f, methodsOf(read(f))]))).toEqual({
+      "src/app/api/owner-summary/route.ts": ["GET"],
+      "src/app/auth/confirm/route.ts": ["GET"],
+    });
+    expect(existsSync(join(ROOT, "src/pages"))).toBe(false); // no old-style pages/api routes
+  });
+
+  it("every route that answers POST/PUT/PATCH/DELETE checks the Origin first, unless it is a listed outside caller", () => {
+    for (const f of routeFiles) {
+      const text = read(f);
+      for (const m of methodsOf(text).filter((x) => WRITES.includes(x))) {
+        if (OUTSIDE_CALLERS.includes(f)) continue;
+        const start = text.search(new RegExp(`export\\s+(?:async\\s+)?function\\s+${m}\\b`));
+        expect(start, `${f} ${m} must be a function`).toBeGreaterThanOrEqual(0);
+        const body = text.slice(text.indexOf("{\n", start), text.indexOf("{\n", start) + 120);
+        expect(body, `${f} ${m}`).toMatch(/^\{\n\s+const blocked = rejectCrossOrigin\(request\);\n\s+if \(blocked\) return blocked;/);
+      }
+    }
+    // Outside callers may not be reached with a write method at all today.
+    for (const f of OUTSIDE_CALLERS) expect(methodsOf(read(f)).filter((x) => WRITES.includes(x)), f).toEqual([]);
+  });
+
+  it("outside callers keep their own lock", () => {
+    const summary = read("src/app/api/owner-summary/route.ts");
+    const keyCheck = summary.indexOf("if (!key || !keyMatches(key, expected))");
+    expect(keyCheck).toBeGreaterThan(0);
+    expect(summary.indexOf("readOwnerSummary(key)")).toBeGreaterThan(keyCheck);
+    expect(summary).not.toMatch(/cookies\(|createDatabaseClient/); // never uses the sign-in cookie
+    const confirm = read("src/app/auth/confirm/route.ts");
+    const visit = confirm.indexOf('if (notAPageVisit(request)) redirect("/login?link=bad");');
+    const verify = confirm.indexOf('verifyOtp({ type: "invite", token_hash: tokenHash })');
+    expect(visit).toBeGreaterThan(0);
+    expect(verify).toBeGreaterThan(visit);
+    expect(confirm.indexOf("TOKEN_HASH.test(tokenHash)")).toBeGreaterThan(visit);
+    expect(confirm.indexOf("TOKEN_HASH.test(tokenHash)")).toBeLessThan(verify);
+  });
+
+  it("the Origin check is strict: own origin only, missing or foreign refused", async () => {
+    const { crossOriginProblem, notAPageVisit } = await import("@/lib/same-origin");
+    const ok = { origin: "https://atlas.example.app", host: "atlas.example.app", secFetchSite: "same-origin" };
+    expect(crossOriginProblem(ok)).toBeNull();
+    expect(crossOriginProblem({ ...ok, secFetchSite: null })).toBeNull();
+    expect(crossOriginProblem({ ...ok, origin: null })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, origin: "null" })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, origin: "https://app.gohighlevel.com", secFetchSite: "cross-site" })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, origin: "https://app.gohighlevel.com", secFetchSite: null })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, origin: "http://atlas.example.app" })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, secFetchSite: "same-site" })).not.toBeNull();
+    expect(crossOriginProblem({ ...ok, host: null })).not.toBeNull();
+    expect(crossOriginProblem({ origin: "http://127.0.0.1:3200", host: "127.0.0.1:3200", secFetchSite: "same-origin" })).toBeNull();
+    const req = (h: Record<string, string>) => new Request("https://atlas.example.app/auth/confirm", { headers: h });
+    expect(notAPageVisit(req({ "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }))).toBe(false);
+    expect(notAPageVisit(req({}))).toBe(false);
+    expect(notAPageVisit(req({ "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" }))).toBe(true);
+    expect(notAPageVisit(req({ "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }))).toBe(true);
   });
 });

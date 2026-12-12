@@ -61,12 +61,36 @@ export function databaseSettings() {
   return settings();
 }
 
+/** Hosted on Vercel (HTTPS). Off on this computer's plain http://127.0.0.1:3200. */
+const HOSTED = process.env.VERCEL === "1";
+
 /**
- * Sign-in cookie rules. httpOnly: page scripts can never read the session (the
- * browser never talks to Supabase directly). secure: only sent over HTTPS once
- * hosted (Vercel sets VERCEL=1); off on this Mac's plain http://127.0.0.1.
+ * Sign-in cookie rules (also used by Atlas's own server cookies: preview, Home layout,
+ * welcome). httpOnly: page scripts can never read the session (the browser never talks to
+ * Supabase directly).
+ *
+ * Hosted, Atlas also opens inside HighLevel as a Custom Page (an iframe on HighLevel's
+ * site, docs/GHL_EMBED_PLAN.md). A cookie only reaches Atlas inside someone else's page when
+ * it is SameSite=None + Secure, and Chrome keeps it only when it is also Partitioned (a
+ * separate cookie jar per parent site: signing in inside HighLevel doesn't sign you in to
+ * Atlas opened on its own, and the other way round). Writes are still protected: Next.js
+ * refuses server actions whose Origin isn't Atlas itself.
+ *
+ * On this computer (plain http) Secure cookies would be dropped, so it stays SameSite=Lax
+ * and not Secure, as before.
  */
-export const COOKIE_OPTIONS = { httpOnly: true, sameSite: "lax" as const, path: "/", secure: process.env.VERCEL === "1" };
+export const COOKIE_OPTIONS = { httpOnly: true, path: "/", ...(HOSTED ? { sameSite: "none" as const, secure: true, partitioned: true } : { sameSite: "lax" as const, secure: false }) };
+
+/**
+ * The sign-in cookie's name. A new name (not Supabase's default "sb-<project>-auth-token")
+ * because the old cookies are unpartitioned: the browser would keep them beside the new
+ * partitioned ones under the same name and could send the stale one. With a new name the
+ * old cookies are simply never read, and everyone signs in once after this change.
+ */
+export const AUTH_COOKIE_NAME = "atlas-auth";
+
+/** Options for the Supabase clients: the rules above plus the sign-in cookie's name. */
+export const AUTH_COOKIE_OPTIONS = { ...COOKIE_OPTIONS, name: AUTH_COOKIE_NAME };
 
 /** A database client acting as the signed-in person. Shared within one request (React cache). */
 export const createDatabaseClient = cache(async function createDatabaseClient() {
@@ -74,7 +98,7 @@ export const createDatabaseClient = cache(async function createDatabaseClient() 
   if (!s) throw new Error("Database is not configured");
   const cookieStore = await cookies();
   return createServerClient(s.url, s.key, {
-    cookieOptions: COOKIE_OPTIONS,
+    cookieOptions: AUTH_COOKIE_OPTIONS,
     cookies: {
       getAll() {
         return cookieStore.getAll();

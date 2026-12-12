@@ -15,14 +15,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/format";
+import { savePrefCookie } from "@/lib/pref-cookie";
 import { CONTROL_SELECTOR, eyesMayFollow, mayMove, nextIdleDelay, pickIdleMove, pupilOffset, TOAD_COOKIE, TOAD_RULES, type IdleMove, type ToadMode } from "@/lib/toad";
 import { ToadChat } from "./ToadChat";
 import { TOAD_EYES, ToadSvg } from "./ToadSvg";
 
 /** Remember the choice in this browser for a year (a display preference, no personal data). */
 export function saveToadMode(mode: ToadMode) {
-  const secure = window.location.protocol === "https:" ? "; secure" : "";
-  document.cookie = `${TOAD_COOKIE}=${mode}; path=/; max-age=31536000; samesite=lax${secure}`;
+  savePrefCookie(TOAD_COOKIE, mode);
 }
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
