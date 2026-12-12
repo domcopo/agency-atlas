@@ -78,6 +78,7 @@ import { billingState, billingTotals, clientBilling, paymentAlerts, planVsCollec
 import { loadPrivateRoster, loadPrivateTeam, parseRoster } from "@/lib/private-data";
 import { createDatabaseClient, getCurrentMember, getTwoFactorState, isDatabaseConfigured } from "@/lib/supabase/server";
 import { readAllRows } from "@/lib/paging";
+import { asUsageFeature, summarizeUsage, USAGE_RULES, type UsageRow, type UsageSummary } from "@/lib/usage";
 import { buildPulse, PULSE_RULES, type PulseInput, type PulseRow } from "@/lib/message-pulse";
 import { cookies } from "next/headers";
 import { cache } from "react";
@@ -3868,4 +3869,55 @@ export const getTeamSetup = cache(async (): Promise<TeamSetup | null> => {
     .filter((s) => !linked.has(String(s.id)))
     .map((s) => ({ id: String(s.id), name: String(s.name), job: String(s.role) }));
   return { status: "ready", needs0045, me: me.userId, invites, members, freeStaff };
+});
+
+// ---------------------------------------------------------------------------
+// Usage tracking (0050, docs/USAGE_TRACKING_PLAN.md): owner only, like billing.
+// ---------------------------------------------------------------------------
+
+export type UsageView =
+  | { status: "ready"; days: number; since: string; summary: UsageSummary; capped: boolean }
+  | { status: "needs_0050" }
+  | { status: "error" };
+
+/** Max rows read for the page (30 days of a small team is far below this). */
+const USAGE_MAX_ROWS = 50_000;
+
+/**
+ * The owner's Usage page (/account/usage): the last 30 days, per person and per area.
+ * null for everyone but the owner (the database refuses them too). Read only here.
+ */
+export const getUsage = cache(async (): Promise<UsageView | null> => {
+  if (!usesDatabase()) return null;
+  const me = await getMember();
+  if (!me || me.role !== "owner") return null;
+  const db = await createDatabaseClient();
+  const since = new Date(Date.now() - USAGE_RULES.windowDays * 86_400_000).toISOString();
+  const [events, team] = await Promise.all([
+    readAllRows<{ id: string; user_id: string; feature: string; created_at: string }>(
+      (from, to, withCount) =>
+        db
+          .from("usage_events")
+          .select("id, user_id, feature, created_at", { count: withCount ? "exact" : undefined })
+          .gte("created_at", since)
+          .order("created_at")
+          .order("id")
+          .range(from, to),
+      USAGE_MAX_ROWS,
+    ),
+    db.from("team_members").select("user_id, display_name, role").order("display_name"),
+  ]);
+  if (events.error) {
+    const code = (events.error as { code?: string }).code;
+    if (code === "42P01" || code === "PGRST205") return { status: "needs_0050" };
+    console.warn(`Usage not read: ${code}`);
+    return { status: "error" };
+  }
+  const rows: UsageRow[] = [];
+  for (const r of events.data) {
+    const feature = asUsageFeature(r.feature);
+    if (feature) rows.push({ userId: r.user_id, feature, createdAt: r.created_at });
+  }
+  const people = (team.data ?? []).map((t) => ({ userId: t.user_id as string, name: t.display_name as string, role: (t.role as string) ?? null }));
+  return { status: "ready", days: USAGE_RULES.windowDays, since, summary: summarizeUsage(rows, people), capped: events.data.length >= USAGE_MAX_ROWS };
 });

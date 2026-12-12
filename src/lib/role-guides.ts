@@ -110,6 +110,7 @@ export const STARTER_GUIDES: Record<MemberRole, StarterGuide> = {
         "- Approve VA requests to pause or mark a client lost.",
         "- Review ideas from the team in Kit → Ideas inbox.",
         "- Keep access safe: two-factor for everyone, remove logins when someone leaves.",
+        "- See who uses Atlas in Account → Usage (last 30 days; which areas only, never what anyone typed). Only you can see it.",
       ].join("\n"),
       goals: [
         "- No client goes a week without a real conversation.",

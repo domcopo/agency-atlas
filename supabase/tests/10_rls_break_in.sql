@@ -4044,6 +4044,89 @@ select test.expect($$select * from public.message_auto_clients where client_id =
 select test.expect($$select * from public.client_message_summaries where client_id = '00000000-0000-0000-0000-0000000049c1'$$, 0, 'and its automatic summaries too');
 
 -- ---------------------------------------------------------------------------
+-- 7cr. Usage tracking (0050), all fictional: each team member adds only their own rows,
+--      one word from the fixed list; the same area twice within 10 minutes is skipped;
+--      ONLY the owner reads; nobody updates or deletes from the app; two-factor required.
+-- ---------------------------------------------------------------------------
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a2","aal":"aal2"}';
+select test.expect($$insert into public.usage_events (feature) values ('clients')$$, 1, 'a manager records opening Clients');
+select test.expect($$insert into public.usage_events (feature) values ('clients')$$, 0, 'the same area again within 10 minutes is skipped');
+select test.expect($$insert into public.usage_events (feature) values ('work')$$, 1, 'a different area is recorded');
+select test.expect($$insert into public.usage_events (feature) values ('/clients/pat-example')$$, -2, 'only a word from the fixed list, never an address');
+select test.expect($$insert into public.usage_events (user_id, feature) values ('00000000-0000-0000-0000-0000000000a1', 'billing')$$, -1, 'nobody records usage in someone else''s name');
+select test.expect($$select * from public.usage_events$$, 0, 'a manager reads no usage, not even their own');
+select test.expect($$update public.usage_events set feature = 'home'$$, -1, 'nobody changes usage rows');
+select test.expect($$delete from public.usage_events$$, -1, 'a manager deletes no usage rows');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal2"}';
+select test.expect($$insert into public.usage_events (feature) values ('work')$$, 1, 'a developer records opening Work');
+select test.expect($$select * from public.usage_events$$, 0, 'a developer reads no usage');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a6","aal":"aal2"}';
+select test.expect($$select * from public.usage_events$$, 0, 'sales reads no usage');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a8","aal":"aal2"}';
+select test.expect($$select * from public.usage_events$$, 0, 'a VA reads no usage');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a3","aal":"aal1"}';
+select test.expect($$insert into public.usage_events (feature) values ('kit')$$, -1, 'no usage recorded without two-factor');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a4","aal":"aal2"}';
+select test.expect($$insert into public.usage_events (feature) values ('home')$$, -1, 'someone not on the team records nothing');
+select test.expect($$select * from public.usage_events$$, 0, 'someone not on the team reads nothing');
+commit;
+
+begin;
+set local role anon;
+select test.expect($$insert into public.usage_events (feature) values ('home')$$, -1, 'signed-out visitors record nothing');
+select test.expect($$select * from public.usage_events$$, -1, 'signed-out visitors are refused usage');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal1"}';
+select test.expect($$select * from public.usage_events$$, 0, 'the owner without two-factor reads no usage');
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000a1","aal":"aal2"}';
+select test.expect($$select * from public.usage_events where user_id = '00000000-0000-0000-0000-0000000000a2'$$, 2, 'the owner reads the manager''s usage (repeat skipped)');
+select test.expect($$select * from public.usage_events where user_id = '00000000-0000-0000-0000-0000000000a3'$$, 1, 'the owner reads the developer''s usage');
+select test.expect($$delete from public.usage_events$$, -1, 'not even the owner deletes usage rows from the app');
+commit;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'usage_events'
+      and column_name not in ('id', 'user_id', 'feature', 'created_at')
+  ) then
+    raise exception 'FAILED: usage_events has a column beyond who, which area and when';
+  end if;
+  raise notice 'ok: usage_events holds who, which area and when only';
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- 8. Every table has RLS on, and anon has no table permissions at all.
 -- ---------------------------------------------------------------------------
 do $$

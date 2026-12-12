@@ -26,6 +26,12 @@ export default async function AccountPage() {
                 <p className="font-semibold">Team</p>
                 <p className="mt-0.5 text-xs text-muted">Add people, change roles, remove access. Owner only.</p>
               </GlassCard>
+              <div className="mt-2.5">
+                <GlassCard href="/account/usage" label="Usage: who uses Atlas and which areas">
+                  <p className="font-semibold">Usage</p>
+                  <p className="mt-0.5 text-xs text-muted">Who uses Atlas and which areas, last 30 days. Owner only.</p>
+                </GlassCard>
+              </div>
             </>
           )}
           <SectionTitle>Change password</SectionTitle>

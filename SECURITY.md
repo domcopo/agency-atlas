@@ -32,6 +32,22 @@ This document describes the controls that exist today and the ones still planned
 | React escapes all rendered text; source URLs shown as plain text, not links | Components |
 | Banner on every screen: "REAL CLIENT LIST · THIS MAC ONLY" when the private file is loaded, otherwise DEMO / MOCK DATA; sample sections labeled | Root layout |
 
+## Usage tracking (owner only, 0050)
+
+Atlas records which **area** a team member opened (one word from a fixed list: home, clients,
+work, sales, audits, growth, kit, notifications, account, billing, trash, safety), who and when.
+Never page addresses, ids, client names or anything typed. Details: `docs/USAGE_TRACKING_PLAN.md`.
+
+- **Who can read it:** only the owner (`usage_events` select policy), with two-factor. Everyone
+  else, including managers, reads nothing, not even their own rows. Signed-out visitors get nothing.
+- **Who can write it:** each team member adds only their own rows (the database sets the person
+  and the time); one row per person and area per 10 minutes. No updates or deletes from the app.
+- **Where it goes:** the owner's page `/account/usage` only. Never to the AI, GoHighLevel, the
+  owner summary or anywhere else (pinned in `tests/guardrails.test.ts`, "usage tracking (0050)").
+- **Keeping it small:** a by-hand query at the end of `0050` removes rows older than 90 days.
+- **Tell the team** that Atlas records which areas they open; it's a workplace tool, but people
+  should know.
+
 ## Planned controls by phase
 
 | Phase | Controls |
