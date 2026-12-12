@@ -199,13 +199,13 @@ export async function startPreview(form: FormData) {
   if (!me || !canPreview(me.role)) return;
   const target = previewTarget(text(form, "staffId", 40));
   if (!target || !(await getTeam()).members.some((m) => m.id === target)) return;
-  (await cookies()).set(PREVIEW_COOKIE, target, { ...COOKIE_OPTIONS, sameSite: "strict", maxAge: PREVIEW_MINUTES * 60 });
+  (await cookies()).set(PREVIEW_COOKIE, target, { ...COOKIE_OPTIONS, maxAge: PREVIEW_MINUTES * 60 });
   redirect("/work");
 }
 
 /** Leave the preview. */
 export async function stopPreview() {
-  (await cookies()).delete(PREVIEW_COOKIE);
+  (await cookies()).delete({ name: PREVIEW_COOKIE, ...COOKIE_OPTIONS });
   redirect("/work");
 }
 
@@ -224,7 +224,7 @@ export async function setHomeLayout(form: FormData) {
 }
 
 export async function signOut() {
-  (await cookies()).delete(PREVIEW_COOKIE);
+  (await cookies()).delete({ name: PREVIEW_COOKIE, ...COOKIE_OPTIONS });
   if (isDatabaseConfigured()) {
     const db = await createDatabaseClient();
     await db.auth.signOut();
@@ -280,7 +280,7 @@ export async function setFirstPassword(_prev: { error?: string } | undefined, fo
     if (error.code === "reauthentication_needed") return { error: "For safety, ask the owner for a new invite link." };
     return { error: "Couldn't save the password. Try again." };
   }
-  jar.delete(WELCOME_COOKIE);
+  jar.delete({ name: WELCOME_COOKIE, ...COOKIE_OPTIONS });
   redirect("/mfa");
 }
 

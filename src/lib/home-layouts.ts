@@ -10,7 +10,9 @@ import type { CheckIn, ClientAction, HealthSummary, PriorityItem, RosterClient, 
 
 export const HOME_LAYOUTS = ["everything", "client_care", "work_lead", "sales"] as const;
 export type HomeLayout = (typeof HOME_LAYOUTS)[number];
-export const HOME_LAYOUT_COOKIE = "atlas_home";
+// "_v2" (docs/GHL_EMBED_PLAN.md): the hosted cookie is now partitioned; the old unpartitioned
+// "atlas_home" would sit beside it under the same name, so it is simply no longer read.
+export const HOME_LAYOUT_COOKIE = "atlas_home_v2";
 
 export const HOME_LAYOUT_LABEL: Record<HomeLayout, string> = {
   everything: "Everything",

@@ -6,13 +6,13 @@
 import { Moon, Sun } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/format";
+import { savePrefCookie } from "@/lib/pref-cookie";
 import { THEME_COOKIE, type Theme } from "@/lib/theme";
 
 /** Switch the page's colors now and remember the choice in this browser. */
 function applyTheme(next: Theme) {
   document.documentElement.setAttribute("data-theme", next);
-  const secure = window.location.protocol === "https:" ? "; secure" : "";
-  document.cookie = `${THEME_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax${secure}`;
+  savePrefCookie(THEME_COOKIE, next);
 }
 
 export function ThemeToggle({ initial }: { initial: Theme }) {
